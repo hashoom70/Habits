@@ -1,0 +1,23 @@
+# Flutter-related
+**/Flutter/ephemeral/
+
+# Xcode-related
+**/dgph
+**/xcuserdata/
+
+# fastlane specific
+**/fastlane/report.xml
+**/fastlane/.env.*
+
+# deliver temporary files
+**/fastlane/Preview.html
+
+# snapshot generated screenshots
+**/fastlane/screenshots
+
+# review information
+**/fastlane/metadata/**/review_information
+**/fastlane/metadata/**/copyright.txt
+
+# scan temporary files
+**/fastlane/test_output

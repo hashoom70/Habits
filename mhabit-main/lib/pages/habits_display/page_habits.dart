@@ -1,0 +1,1802 @@
+// Copyright 2023 Fries_I23
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:great_list_view_plus/great_list_view_plus.dart';
+import 'package:linked_scroll_controller/linked_scroll_controller.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mhabit_adaptive_ui/mhabit_adaptive_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../common/consts.dart';
+import '../../common/enums.dart';
+import '../../common/types.dart';
+import '../../extensions/adaptive_navigation_context_extensions.dart';
+import '../../extensions/adaptive_style_extensions.dart';
+import '../../extensions/color_extensions.dart';
+import '../../l10n/localizations.dart';
+import '../../logging/helper.dart';
+import '../../models/app_event.dart';
+import '../../models/habit_daily_record_form.dart';
+import '../../models/habit_date.dart';
+import '../../models/habit_display.dart';
+import '../../models/habit_form.dart';
+import '../../models/habit_group_display.dart';
+import '../../models/habit_repo_actions.dart';
+import '../../models/habit_status.dart';
+import "../../models/habit_summary.dart";
+import '../../providers/app_ui/app_compact_ui_switcher.dart';
+import '../../providers/app_ui/app_developer.dart';
+import '../../providers/app_ui/app_experimental_feature.dart';
+import '../../providers/app_ui/app_theme.dart';
+import '../../providers/app_ui/group_expand_timer_config.dart';
+import '../../providers/app_ui/habit_op_config.dart';
+import '../../providers/app_ui/habits_filter.dart';
+import '../../providers/app_ui/habits_sort.dart';
+import '../../providers/workflow/app_event.dart';
+import '../../providers/workflow/app_sync.dart';
+import '../../providers/workflow/habits_file_exporter.dart';
+import '../../routes/app_navigation_branch.dart';
+import '../../routes/navigator_helpers.dart';
+import '../../storage/db/handlers/habit.dart';
+import '../../theme/color.dart';
+import '../../utils/xshare.dart';
+import '../../widgets/helpers.dart';
+import '../../widgets/widgets.dart';
+import '../common/debug.dart';
+import '../common/navigation_scroll_to_top.dart';
+import '../common/widgets.dart';
+import '../habit_detail/page.dart' as habit_detail;
+import '_providers/habit_summary.dart';
+import '_providers/habits_grouping.dart';
+import 'helpers.dart';
+import 'widgets.dart';
+
+class HabitsTabPage extends StatefulWidget {
+  final ValueChanged<HabitDBCell> onHabitCreated;
+  final HabitDisplayContextualChrome? contextualChrome;
+
+  const HabitsTabPage({
+    super.key,
+    required this.onHabitCreated,
+    this.contextualChrome,
+  });
+
+  @override
+  HabitsTabPageState createState() => HabitsTabPageState();
+}
+
+class HabitsTabPageState extends State<HabitsTabPage>
+    with
+        HabitsDisplayViewDebug,
+        XShare,
+        AutomaticKeepAliveClientMixin,
+        NavigationScrollToTopMixin<HabitsTabPage> {
+  @override
+  AppNavigationBranch get navigationScrollToTopBranch =>
+      AppNavigationBranch.habits;
+
+  @override
+  ScrollController get navigationScrollToTopController =>
+      _verticalScrollController;
+
+  late HabitSummaryViewModel _vm;
+  late AppCompactUISwitcherViewModel _uiSwitcher;
+
+  late final LinkedScrollControllerGroup _horizonalScrollControllerGroup;
+  final ScrollController _verticalScrollController = ScrollController();
+  final MenuController _searchFilterMenuController = MenuController();
+
+  late StreamSubscription<Duration?> _scrollCalendarToStartSub;
+  Completer<void>? _horizonalScrolling;
+  double _lastHorizonalScrollOffset = 0.0;
+
+  Timer? _expandGroupTimer;
+
+  @override
+  void initState() {
+    appLog.build.debug(context, ex: ["init"]);
+    super.initState();
+    _vm = context.read<HabitSummaryViewModel>();
+    _uiSwitcher = context.read<AppCompactUISwitcherViewModel>();
+    // events
+    _scrollCalendarToStartSub = _vm.scrollCalendarToStartEvent.listen(
+      _onScrollCalendarToStartEventNotified,
+    );
+    // scroll controllers
+    _horizonalScrollControllerGroup = LinkedScrollControllerGroup();
+    _horizonalScrollControllerGroup.addOffsetChangedListener(
+      _onHorizonalOffsetChanged,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final vm = context.read<HabitSummaryViewModel>();
+    if (vm != _vm) {
+      _vm = vm;
+      _scrollCalendarToStartSub.cancel();
+      _scrollCalendarToStartSub = _vm.scrollCalendarToStartEvent.listen(
+        _onScrollCalendarToStartEventNotified,
+      );
+    }
+    final uiSwitcher = context.read<AppCompactUISwitcherViewModel>();
+    if (uiSwitcher != _uiSwitcher) {
+      _uiSwitcher = uiSwitcher;
+    }
+  }
+
+  @override
+  void dispose() {
+    appLog.build.debug(context, ex: ["dispose"], widget: widget);
+    _cancelExpandTimer();
+    _scrollCalendarToStartSub.cancel();
+    _verticalScrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  bool get wantKeepAlive => true;
+
+  void _onHorizonalOffsetChanged() {
+    final scrolling = _horizonalScrolling;
+    final controller = _horizonalScrollControllerGroup;
+    if (scrolling != null && !scrolling.isCompleted) return;
+    final offset = controller.offset;
+    final lastOffset = _lastHorizonalScrollOffset;
+    final expanded = _vm.isCalendarExpanded;
+    final window = _uiSwitcher.appHabitDisplayColumnExtent / 2;
+    if (!expanded && lastOffset < window && offset >= window) {
+      _vm.expandCalendar();
+    } else if (expanded && offset < lastOffset && offset <= 0) {
+      _vm.collapseCalendar();
+    }
+    _lastHorizonalScrollOffset = offset;
+  }
+
+  void _onScrollCalendarToStartEventNotified(Duration? scrollDuration) {
+    if (_horizonalScrolling?.isCompleted == false) {
+      _horizonalScrolling?.complete();
+    }
+    final completer = _horizonalScrolling = Completer.sync();
+    _resetHorizonalScrollController(scrollDuration)
+        .catchError((e, s) {
+          if (!completer.isCompleted) completer.completeError(e, s);
+        })
+        .whenComplete(() {
+          if (completer.isCompleted) return;
+          completer.complete();
+          _lastHorizonalScrollOffset = _horizonalScrollControllerGroup.offset;
+        });
+  }
+
+  Future<void> _resetHorizonalScrollController(Duration? scrollDuration) async {
+    appLog.build.debug(
+      context,
+      ex: ["reset HorizonalScrollController", scrollDuration],
+    );
+    if (scrollDuration == Duration.zero) {
+      _horizonalScrollControllerGroup.jumpTo(0);
+    } else {
+      return _horizonalScrollControllerGroup.animateTo(
+        0,
+        duration: scrollDuration ?? const Duration(milliseconds: 500),
+        curve: Curves.fastOutSlowIn,
+      );
+    }
+  }
+
+  void _onHabitStatusChangeConfirmed(
+    List<HabitStatusChangedRecord> recordList,
+  ) {
+    if (!mounted) return;
+  }
+
+  void _onRecordChangeConfirmed(
+    HabitUUID uuid,
+    ChangeRecordStatusResult change, {
+    String? reason,
+  }) {
+    if (!mounted) return;
+  }
+
+  void _revertHabitsStatus(List<HabitStatusChangedRecord> recordList) async {
+    if (!(mounted && _vm.mounted)) return;
+    await _vm.revertHabitsStatus(recordList);
+    _onHabitStatusChangeConfirmed(recordList);
+  }
+
+  void _openHabitArchiveConfirmDialog(BuildContext context) async {
+    HabitSummaryViewModel viewmodel;
+
+    final l10n = L10n.of(context);
+    final result = await showAdaptiveConfirmDialog(
+      context: context,
+      title: Text(
+        l10n?.habitDisplay_archiveHabitsConfirmDialog_title ??
+            'Archive Selected Habits?',
+      ),
+      confirmLabel:
+          l10n?.habitDisplay_archiveHabitsConfirmDialog_confirm ?? 'confirm',
+      cancelLabel:
+          l10n?.habitDisplay_archiveHabitsConfirmDialog_cancel ?? 'cancel',
+    );
+    if (result == null || result == false) return;
+
+    if (!context.mounted) return;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final recordList = await viewmodel.archivedSelectedHabits();
+    if (!context.mounted || recordList == null) return;
+
+    _onHabitStatusChangeConfirmed(recordList);
+
+    final archivedCount = recordList.length;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final snackBar = buildSnackBarWithUndo(
+      context,
+      content: L10nBuilder(
+        builder: (context, l10n) => l10n != null
+            ? Text(
+                l10n.habitDisplay_archiveHabitsSuccSnackbarText(archivedCount),
+              )
+            : const Text('Archived habits'),
+      ),
+      showDuration: kAppUndoDialogShowDuration,
+      onPressed: () => _revertHabitsStatus(recordList),
+    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(snackBar);
+  }
+
+  void _openHabitUnArchiveConfirmDialog(BuildContext context) async {
+    HabitSummaryViewModel viewmodel;
+
+    final l10n = L10n.of(context);
+    final result = await showAdaptiveConfirmDialog(
+      context: context,
+      title: Text(
+        l10n?.habitDisplay_unarchiveHabitsConfirmDialog_title ??
+            'Unarchive Selected Habits?',
+      ),
+      confirmLabel:
+          l10n?.habitDisplay_unarchiveHabitsConfirmDialog_confirm ?? 'confirm',
+      cancelLabel:
+          l10n?.habitDisplay_unarchiveHabitsConfirmDialog_cancel ?? 'cancel',
+    );
+    if (result == null || result == false) return;
+
+    if (!context.mounted) return;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final recordList = await viewmodel.unarchivedSelectedHabits();
+    if (!context.mounted || recordList == null) return;
+
+    _onHabitStatusChangeConfirmed(recordList);
+
+    final archivedCount = recordList.length;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final snackBar = buildSnackBarWithUndo(
+      context,
+      content: L10nBuilder(
+        builder: (context, l10n) => l10n != null
+            ? Text(
+                l10n.habitDisplay_unarchiveHabitsSuccSnackbarText(
+                  archivedCount,
+                ),
+              )
+            : const Text('Unarchived habits'),
+      ),
+      showDuration: kAppUndoDialogShowDuration,
+      onPressed: () => _revertHabitsStatus(recordList),
+    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(snackBar);
+  }
+
+  void _openHabitDeleteConfirmDialog(BuildContext context) async {
+    HabitSummaryViewModel viewmodel;
+
+    final l10n = L10n.of(context);
+    final result = await showAdaptiveConfirmDialog(
+      context: context,
+      title: Text(
+        l10n?.habitDisplay_deleteHabitsConfirmDialog_title ??
+            'Delete Selected Habits?',
+      ),
+      confirmLabel:
+          l10n?.habitDisplay_deleteHabitsConfirmDialog_confirm ?? 'confirm',
+      cancelLabel:
+          l10n?.habitDisplay_deleteHabitsConfirmDialog_cancel ?? 'cancel',
+      isDestructiveAction: true,
+    );
+    if (result == null || result == false) return;
+
+    if (!context.mounted) return;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final recordList = await viewmodel.deleteSelectedHabits();
+    if (!context.mounted || recordList == null) return;
+
+    _onHabitStatusChangeConfirmed(recordList);
+
+    final deletedCount = recordList.length;
+    viewmodel = context.read<HabitSummaryViewModel>();
+    final snackBar = buildSnackBarWithUndo(
+      context,
+      content: L10nBuilder(
+        builder: (context, l10n) => l10n != null
+            ? Text(l10n.habitDisplay_deleteHabitsSuccSnackbarText(deletedCount))
+            : const Text('Delete habits'),
+      ),
+      showDuration: kAppUndoDialogShowDuration,
+      onPressed: () => _revertHabitsStatus(recordList),
+    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(snackBar);
+  }
+
+  void _openHabitSummaryStatisticsDialog() {
+    if (!mounted) return;
+    showHabitDisplayStatsMenuDialog(
+      context: context,
+      summary: context.read<HabitSummaryViewModel>(),
+    );
+  }
+
+  void _setHabitSummarySortType(HabitDisplaySortType sortType) {
+    context.read<HabitsSortViewModel>().setNewSortMode(sortType: sortType);
+  }
+
+  void _toggleHabitSummarySortDirection() {
+    final viewModel = context.read<HabitsSortViewModel>();
+    if (viewModel.sortType == HabitDisplaySortType.manual) return;
+    viewModel.setNewSortMode(
+      sortDirection: viewModel.sortDirection == HabitDisplaySortDirection.asc
+          ? HabitDisplaySortDirection.desc
+          : HabitDisplaySortDirection.asc,
+    );
+  }
+
+  void _setHabitSummaryGroupType(HabitDisplayGroupType? groupType) {
+    final viewModel = context.read<HabitsGroupingViewModel>();
+    if (groupType == null) {
+      viewModel.disableGrouping();
+    } else {
+      viewModel.setGroupMode(groupType: groupType);
+    }
+  }
+
+  void _toggleHabitSummaryGroupDirection() {
+    final viewModel = context.read<HabitsGroupingViewModel>();
+    final groupType = viewModel.groupType;
+    if (groupType == null || groupType == HabitDisplayGroupType.manual) return;
+    viewModel.setGroupMode(
+      groupType: groupType,
+      groupDirection: viewModel.groupDirection == HabitDisplaySortDirection.asc
+          ? HabitDisplaySortDirection.desc
+          : HabitDisplaySortDirection.asc,
+    );
+  }
+
+  void _setHabitDisplayFilter(HabitsDisplayFilter filter) {
+    context.read<HabitsFilterViewModel>().setNewHabitsDisplayFilter(filter);
+  }
+
+  void _toggleHabitDisplayTheme() {
+    context.read<AppThemeViewModel>().onTapChangeThemeType(
+      MediaQuery.platformBrightnessOf(context),
+    );
+  }
+
+  void _openHabitRecordResonModifierDialog(
+    HabitUUID parentUUID,
+    HabitRecordUUID? uuid,
+    HabitRecordDate date,
+    HabitRecordStatus crt,
+  ) async {
+    if (!_vm.mounted) return;
+    final data = _vm.getHabit(parentUUID);
+    if (data == null) return;
+    final hasRecord = data.getRecordByDate(date) != null;
+    final initReason = await _vm.loadRecordReason(data, date) ?? '';
+    if (!mounted) return;
+    final result = await showHabitRecordReasonModifierDialog(
+      context: context,
+      initReason: initReason,
+      recordDate: date,
+      chipTextList: skipReasonChipTextList,
+      color: data.color,
+      onDelete: hasRecord ? () => _vm.deleteRecord(parentUUID, date) : null,
+    );
+
+    if (result == null || result == initReason) return;
+    if (!(mounted && _vm.mounted)) return;
+    _vm.changeRecordReason(parentUUID, date, result).then((record) {
+      if (!mounted || record == null) return;
+      _onRecordChangeConfirmed(parentUUID, record, reason: result);
+    });
+  }
+
+  void _openHabitRecordCusomNumberPickerDialog(
+    HabitUUID parentUUID,
+    HabitRecordUUID? uuid,
+    HabitRecordDate date,
+    HabitRecordStatus crt,
+  ) async {
+    final data = _vm.getHabit(parentUUID);
+    if (data == null) return;
+    final crtNum = data.getEffectiveDailyValue(date);
+    final record = data.getRecordByDate(date);
+    final result = await showHabitRecordCustomNumberPickerDialog(
+      context: context,
+      recordForm: HabitDailyRecordForm.getImp(
+        type: data.type,
+        value: crtNum,
+        targetValue: data.dailyGoal,
+        extraTargetValue: data.dailyGoalExtra,
+      ),
+      recordStatus: record?.status ?? HabitRecordStatus.unknown,
+      recordDate: date,
+      targetExtraValue: data.dailyGoalExtra,
+      color: data.color,
+      onDelete: record != null
+          ? () => _vm.deleteRecord(parentUUID, date)
+          : null,
+    );
+
+    if (result == null || result == record?.value) return;
+    if (!(mounted && _vm.mounted)) return;
+    _vm.changeRecordValue(parentUUID, date, result).then((record) {
+      if (!mounted || record == null) return;
+      _onRecordChangeConfirmed(parentUUID, record);
+    });
+  }
+
+  void _openRecordStatusDialog(
+    HabitUUID puuid,
+    HabitRecordUUID? uuid,
+    HabitRecordDate date,
+    HabitRecordStatus crt,
+  ) async {
+    if (!(mounted && _vm.mounted)) return;
+
+    final data = _vm.getHabit(puuid);
+    if (data == null) return;
+
+    final record = data.getRecordByDate(date);
+    switch (record?.status) {
+      case HabitRecordStatus.skip:
+        return _openHabitRecordResonModifierDialog(puuid, uuid, date, crt);
+      default:
+        return _openHabitRecordCusomNumberPickerDialog(puuid, uuid, date, crt);
+    }
+  }
+
+  void _changeRecordStatus(
+    HabitUUID puuid,
+    HabitRecordUUID? uuid,
+    HabitRecordDate date,
+    HabitRecordStatus crt,
+  ) async {
+    if (!mounted) return;
+    context.read<HabitSummaryViewModel>().changeRecordStatus(puuid, date).then((
+      record,
+    ) {
+      if (!mounted || record == null) return;
+      _onRecordChangeConfirmed(puuid, record);
+    });
+  }
+
+  void _exportSelectedHabitsAndShared(BuildContext context) async {
+    if (!mounted) return;
+
+    final habitUUIDList = context
+        .read<HabitSummaryViewModel>()
+        .getExportUseSelectedHabitUUID()
+        .toList();
+
+    final confirmResult = await showExporterConfirmDialog(
+      context: context,
+      exportHabitsNumber: habitUUIDList.length,
+      exportAll: false,
+    );
+
+    if (!context.mounted || confirmResult == null) return;
+    final filePath = await context
+        .read<HabitFileExportRunner>()
+        .exportMultiHabitsData(
+          habitUUIDList,
+          withRecords: confirmResult.contains(
+            ExporterConfirmResultType.records,
+          ),
+          withGroups: confirmResult.contains(ExporterConfirmResultType.groups),
+        );
+
+    if (!context.mounted || filePath == null) return;
+    context.read<HabitSummaryViewModel>().exitEditMode();
+    trySaveFiles(
+      [XFile(filePath)],
+      defaultTargetPlatform,
+      text: "Export Select Habits",
+      context: context,
+    ).then((result) {
+      context = this.context;
+      if (!(result && context.mounted)) return;
+      final count = habitUUIDList.length;
+      final snackBar = buildSnackBarWithDismiss(
+        context,
+        content: L10nBuilder(
+          builder: (context, l10n) => l10n != null
+              ? Text(l10n.habitDisplay_exportHabitsSuccSnackbarText(count))
+              : const Text('Exported habits'),
+        ),
+        duration: kAppUndoDialogShowDuration,
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(snackBar);
+    });
+  }
+
+  void _openAppSettingsPage() {
+    if (!mounted) return;
+    if (_vm.mounted) {
+      _vm.exitSearchMode();
+      _vm.exitEditMode();
+    }
+    naviToAppSettingPage(context: context);
+  }
+
+  Future<void> _onRefreshIndicatorTriggered() async {
+    if (!mounted) return;
+    DateChangeProvider.of(context).dateTime = HabitDate.now();
+    final syncvm = context.read<AppSyncWorkflowAccess>();
+    try {
+      await syncvm.startSync(initWait: kAppSyncDelayDuration2);
+    } catch (e, s) {
+      appLog.appsync.fatal(
+        "start sync failed",
+        ex: [syncvm.syncStatus],
+        error: e,
+        stackTrace: s,
+      );
+      if (kDebugMode) Error.throwWithStackTrace(e, s);
+    }
+  }
+
+  Future<bool> _enterHabitEditPage({
+    Duration exitEditModeDuration = kEditModeChangeAnimateDuration,
+    required HabitForm Function(HabitDBCell) formBuilder,
+  }) async {
+    if (!(mounted && _vm.mounted)) return false;
+    final dbcell = await _vm.loadSelectedHabitDetail();
+    if (dbcell == null) return false;
+    if (!(mounted && _vm.mounted)) return false;
+    final form = formBuilder(dbcell);
+    if (_vm.isInEditMode) {
+      _vm.exitEditMode();
+      await Future.delayed(exitEditModeDuration);
+      if (!mounted) return false;
+    }
+
+    final result = await (form.editMode == HabitDisplayEditMode.create
+        ? naviToHabitCreatePage(context: context, initForm: form)
+        : naviToHabitEditPage(context: context, initForm: form));
+
+    if (result == null) return false;
+    if (!(mounted && _vm.mounted)) return false;
+    // Edit/Create Habit involves complex state changes (such as sorting by
+    // completion rate, calculating the start date of check-in data, etc.),
+    // so it is necessary to reload all data from the database.
+    _vm.requestReload();
+    return true;
+  }
+
+  Future<void> _onAppbarEditActionPressed() async => _enterHabitEditPage(
+    formBuilder: (dbCell) => HabitForm.fromHabitDBCell(
+      dbCell,
+      editMode: HabitDisplayEditMode.edit,
+      editParams: HabitDisplayEditParams.fromDBCell(dbCell),
+    ),
+  );
+
+  void _onAppbarUnArchiveActionPressed() =>
+      _openHabitUnArchiveConfirmDialog(context);
+
+  void _onAppbarArchiveActionPressed() =>
+      _openHabitArchiveConfirmDialog(context);
+
+  void _onAppbarSelectAllActionPressed() =>
+      context.read<HabitSummaryViewModel>().selectAllHabit();
+
+  void _onAppbarExportAllActionPressed(BuildContext context) =>
+      _exportSelectedHabitsAndShared(context);
+
+  void _onAppbarDeleteActionPressed() => _openHabitDeleteConfirmDialog(context);
+
+  void _openHabitGroupModifyDialog() async {
+    if (!mounted) return;
+
+    final vm = context.read<HabitSummaryViewModel>();
+    final selectedData = vm.getSelectedHabitsData().nonNulls.toList();
+    if (selectedData.isEmpty) return;
+
+    final selectorResult = await showHabitGroupModifySelector(
+      context: context,
+      selectedHabitsData: selectedData,
+    );
+    if (selectorResult == null || !mounted) return;
+
+    switch (selectorResult) {
+      case GroupModifySelectorCancelled():
+        return;
+      case GroupModifySelectorRemoveGroup():
+        return;
+      case GroupModifySelectorSelected(
+        :final groupId,
+        :final affectedHabits,
+        :final targetGroupName,
+      ):
+        await _executeBatchGroupModify(
+          affectedHabits: affectedHabits,
+          targetGroupId: groupId,
+          targetGroupName: targetGroupName,
+        );
+    }
+  }
+
+  Future<void> _executeBatchGroupModify({
+    required List<HabitGroupModifyItem> affectedHabits,
+    required GroupUUID? targetGroupId,
+    required String? targetGroupName,
+  }) async {
+    if (!mounted) return;
+
+    // Snapshot old group IDs for undo validation.
+    final oldGroupIds = <String, GroupUUID?>{
+      for (final h in affectedHabits) h.uuid: h.oldGroupId,
+    };
+    final newGroupIds = <String, GroupUUID?>{
+      for (final h in affectedHabits) h.uuid: targetGroupId,
+    };
+
+    final vm = context.read<HabitSummaryViewModel>();
+    final count = await vm.executeBatchGroupModify(
+      affectedHabits: affectedHabits,
+      targetGroupId: targetGroupId,
+    );
+
+    if (!mounted || count == 0) return;
+
+    final l10n = L10n.of(context);
+    final snackBar = buildSnackBarWithUndo(
+      context,
+      content: Text(
+        targetGroupId != null
+            ? (l10n?.habitDisplay_groupModify_snackbarText(
+                    count,
+                    targetGroupName ?? '',
+                  ) ??
+                  '')
+            : (l10n?.habitDisplay_groupModify_snackbarTextRemoved(count) ?? ''),
+      ),
+      showDuration: kAppUndoDialogShowDuration,
+      onPressed: () => _undoBatchGroupModify(
+        oldGroupIds: oldGroupIds,
+        newGroupIds: newGroupIds,
+      ),
+    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(snackBar);
+  }
+
+  Future<void> _undoBatchGroupModify({
+    required Map<String, GroupUUID?> oldGroupIds,
+    required Map<String, GroupUUID?> newGroupIds,
+  }) async {
+    if (!mounted) return;
+
+    final vm = context.read<HabitSummaryViewModel>();
+    final success = await vm.undoBatchGroupModify(
+      oldGroupIds: oldGroupIds,
+      newGroupIds: newGroupIds,
+    );
+
+    if (!mounted) return;
+
+    if (!success) {
+      final l10n = L10n.of(context);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              l10n?.habitDisplay_groupModify_undoFailed ??
+                  'Group has been modified elsewhere, cannot undo',
+            ),
+          ),
+        );
+      return;
+    }
+  }
+
+  void _onAppbarCloneActionPressed() => _enterHabitEditPage(
+    formBuilder: (dbCell) => HabitForm.fromHabitDBCell(
+      dbCell.copyWith(
+        name: '',
+        desc: '',
+        startDate: HabitStartDate.now().epochDay,
+      ),
+      editMode: HabitDisplayEditMode.create,
+    ),
+  );
+
+  void _onAppbarLeftButtonPressed(bool lastStatus) {
+    if (!mounted) return;
+    context.read<HabitSummaryViewModel>().toggleCalendarStatus();
+  }
+
+  String? _findEnclosingGroupUUID(
+    List<HabitSortCache<dynamic>> list,
+    int index,
+  ) {
+    return list
+        .take(index + 1)
+        .whereType<GroupHeaderSortCache>()
+        .lastOrNull
+        ?.groupUUID;
+  }
+
+  void _cancelExpandTimer() {
+    _expandGroupTimer?.cancel();
+    _expandGroupTimer = null;
+  }
+
+  void _startExpandTimer(String? groupUUID, int delayMs) {
+    _cancelExpandTimer();
+    _expandGroupTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (mounted) _vm.expandGroup(groupUUID);
+      _expandGroupTimer = null;
+    });
+  }
+
+  bool _onHabitListReorderStart(int index, double dx, double dy) {
+    if (!mounted) return false;
+
+    _cancelExpandTimer();
+
+    final viewmodel = context.read<HabitSummaryViewModel>();
+
+    if (context.read<HabitsGroupingViewModel>().isGroupingEnabled) {
+      final item = viewmodel.getHabitBySortId(index);
+      if (item is! HabitSummaryDataSortCache) return false;
+    }
+
+    if (!viewmodel.canBeDragged) return false;
+
+    if (!viewmodel.isInEditMode) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..clearSnackBars();
+      final data = viewmodel.getHabitBySortId(index);
+      viewmodel.switchToEditMode(
+        initialSelectedHabitUUID: data is HabitSummaryDataSortCache
+            ? data.uuid
+            : null,
+      );
+    }
+
+    final sortOptions = context.read<HabitsSortViewModel>();
+    if (sortOptions.sortType != HabitDisplaySortType.manual) return false;
+
+    return true;
+  }
+
+  bool _onHabitListReorderMove(int index, int dropIndex) {
+    if (!mounted) return false;
+
+    final viewmodel = context.read<HabitSummaryViewModel>();
+
+    if (context.read<HabitsGroupingViewModel>().isGroupingEnabled) {
+      final item = viewmodel.getHabitBySortId(index);
+      if (item is! HabitSummaryDataSortCache) return false;
+      final dropItem = viewmodel.getHabitBySortId(dropIndex);
+      if (dropItem is GroupHeaderSortCache) {
+        if (item.data?.groupId == dropItem.groupUUID) {
+          return false;
+        }
+
+        final groupUUID = dropItem.groupUUID;
+        if (viewmodel.isGroupCollapsed(groupUUID)) {
+          _startExpandTimer(
+            groupUUID,
+            context.read<GroupExpandTimerConfigViewModel>().expandDelayMs,
+          );
+        }
+        if (dropIndex == 0) return false;
+      } else {
+        _cancelExpandTimer();
+      }
+    }
+
+    if (index != dropIndex && viewmodel.isInEditMode) {
+      viewmodel.exitEditMode();
+    }
+    return true;
+  }
+
+  bool _onHabitListReorderComplete(int index, int dropIndex, Object? slot) {
+    if (!mounted) return false;
+
+    void finishReorder(Future<void> task) => task
+        .then((_) {
+          if (!mounted) return;
+        })
+        .catchError((Object e, StackTrace s) {
+          if (!mounted) return;
+          context.read<HabitSummaryViewModel>().requestReload();
+          appLog.habit.error(
+            "HabitsTabPage.finishReorder",
+            error: e,
+            stackTrace: s,
+          );
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              buildSnackBarWithDismiss(
+                context,
+                content: const Text('Reorder failed, please try again'),
+              ),
+            );
+        });
+
+    final viewmodel = context.read<HabitSummaryViewModel>();
+    if (index != dropIndex) {
+      final groupingEnabled = context
+          .read<HabitsGroupingViewModel>()
+          .isGroupingEnabled;
+
+      if (groupingEnabled) {
+        final list = viewmodel.currentHabitList;
+        final dropItem = viewmodel.getHabitBySortId(dropIndex);
+        if (dropIndex == 0 && dropItem is GroupHeaderSortCache) return true;
+
+        final sourceGroupUUID = _findEnclosingGroupUUID(list, index);
+        final targetGroupUUID =
+            dropItem is GroupHeaderSortCache && index > dropIndex
+            ? _findEnclosingGroupUUID(list, dropIndex - 1)
+            : _findEnclosingGroupUUID(list, dropIndex);
+        if (sourceGroupUUID != targetGroupUUID) {
+          finishReorder(
+            viewmodel.onCrossGroupHabitMove(index, dropIndex, targetGroupUUID),
+          );
+          return true;
+        }
+      }
+
+      finishReorder(viewmodel.onHabitReorderComplate(index, dropIndex));
+    }
+    return true;
+  }
+
+  void _onHabitSummaryDataPressed(HabitUUID uuid) async {
+    if (!mounted) return;
+
+    void preessedInEditMode() {
+      if (!mounted) return;
+      final viewmodel = context.read<HabitSummaryViewModel>();
+      if (viewmodel.isHabitSelected(uuid)) {
+        viewmodel.unselectHabit(uuid);
+      } else {
+        viewmodel.selectHabit(uuid);
+      }
+    }
+
+    Future<void> pressedInViewMode() async {
+      if (!mounted) return;
+
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      final result = await naviToHabitDetailPage(
+        context: context,
+        habitUUID: uuid,
+        color: _vm.getHabit(uuid)?.color,
+        summaryAdapter: _vm.summaryAdapter,
+      );
+
+      if (result == null || !mounted) return;
+      switch (result.op) {
+        case habit_detail.DetailPageReturnOpr.unknown:
+          break;
+        case habit_detail.DetailPageReturnOpr.deleted:
+          if (!mounted) break;
+          final habitName = result.habitName ?? "";
+          final snackBar = buildSnackBarWithUndo(
+            context,
+            content: L10nBuilder(
+              builder: (context, l10n) => Text(
+                l10n?.habitDisplay_deleteSingleHabitSuccSnackbarText(
+                      habitName,
+                    ) ??
+                    'Deleted: $habitName',
+              ),
+            ),
+            showDuration: kAppUndoDialogShowDuration,
+            onPressed: () => _revertHabitsStatus(result.recordList ?? []),
+          );
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(snackBar);
+          break;
+      }
+    }
+
+    if (_vm.isInEditMode) {
+      preessedInEditMode();
+    } else {
+      await pressedInViewMode();
+    }
+  }
+
+  Future<bool> onWillPop() async {
+    if (!mounted) return true;
+    if (_dismissKeyboardBeforeSearchExit()) return false;
+    var count = 0;
+    if (_vm.isInEditMode) {
+      _vm.exitEditMode();
+      count++;
+    }
+    if (_vm.isInSearchMode) {
+      _vm.exitSearchMode();
+      count++;
+    }
+    if (_vm.isCalendarExpanded) {
+      _vm.collapseCalendar();
+      count++;
+    }
+    return count <= 0;
+  }
+
+  bool _dismissKeyboardBeforeSearchExit() {
+    if (!_vm.isInSearchMode ||
+        _vm.searchOptions.keyword.isEmpty ||
+        View.of(context).viewInsets.bottom <= 0) {
+      return false;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    return true;
+  }
+
+  void _onHabitEditAppbarLeadingButtonPressed() {
+    if (!mounted) return;
+    final viewmodel = context.read<HabitSummaryViewModel>();
+    viewmodel.exitEditMode();
+  }
+
+  void _onHabitSelectButtonPressed() {
+    if (!(mounted && _vm.mounted)) return;
+    _vm.switchToEditMode();
+  }
+
+  Future<void> _onHabitStatusModifyPressed() async {
+    if (!(mounted && _vm.mounted)) return;
+    final uuidList = _vm
+        .getSelectedHabitsData()
+        .nonNulls
+        .map((data) => data.uuid)
+        .toList();
+    if (uuidList.isEmpty) return;
+    await naviToHabitsStatusChangerPage(context: context, uuidList: uuidList);
+  }
+
+  Widget _buildScrollablePlaceHolder(BuildContext context) {
+    return SliverList(delegate: debugBuildSliverScrollDelegate(childCount: 0));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    appLog.build.debug(context);
+    final isCalendarExpanded = context.select<HabitSummaryViewModel, bool>(
+      (vm) => vm.isCalendarExpanded,
+    );
+    final displayPageOccupyPrt = context.select<AppThemeViewModel, int>(
+      (vm) => vm.displayPageOccupyPrt,
+    );
+    final toolbarHeight = AdaptiveStyle.of(context).appToolbarHeight;
+    final (
+      calendarHeaderHeight,
+      calendarHeaderItemPadding,
+      columnExtent,
+    ) = context
+        .select<AppCompactUISwitcherViewModel, (double, EdgeInsets, double)>(
+          (vm) => (
+            vm.appCalendarHeaderHeight,
+            vm.appCalendarHeaderItemPadding,
+            vm.appHabitDisplayColumnExtent,
+          ),
+        );
+    final geometry = HabitListTileGeometry.fromExpansionState(
+      columnExtent: columnExtent,
+      isExpanded: isCalendarExpanded,
+      collapsedViewportFraction: displayPageOccupyPrt / 100,
+      expandedViewportFraction: kDefaultHabitCalendarBarExtendedPrt,
+    );
+    final showThemeAction = context.showsAppleAuxiliaryActionsInAppBar;
+    const trackPadding = kDefaultHabitListTileTrackPadding;
+
+    //#region: appbar
+    Widget buildAppbar(BuildContext context) {
+      return _HabitDisplayAppBar(
+        geometry: geometry,
+        isCalendarExpanded: isCalendarExpanded,
+        toolbarHeight: toolbarHeight,
+        calendarHeight: calendarHeaderHeight,
+        calendarItemPadding: calendarHeaderItemPadding,
+        calendarTrackPadding: trackPadding,
+        horizonalScrollControllerGroup: _horizonalScrollControllerGroup,
+        searchFilterMenuController: _searchFilterMenuController,
+        onInfo: _openHabitSummaryStatisticsDialog,
+        onOpenSettings: _openAppSettingsPage,
+        onSelect: _onHabitSelectButtonPressed,
+        optionsCallbacks: HabitDisplayOptionsCallbacks(
+          onSortTypeSelected: _setHabitSummarySortType,
+          onSortDirectionToggled: _toggleHabitSummarySortDirection,
+          onGroupTypeSelected: _setHabitSummaryGroupType,
+          onGroupDirectionToggled: _toggleHabitSummaryGroupDirection,
+          onDisplayFilterChanged: _setHabitDisplayFilter,
+          onThemeToggled: showThemeAction ? _toggleHabitDisplayTheme : null,
+        ),
+        selectCallbacks: HabitDisplaySelectAppBarCallbacks(
+          onDone: _onHabitEditAppbarLeadingButtonPressed,
+          onSelectAll: _onAppbarSelectAllActionPressed,
+          onEdit: _onAppbarEditActionPressed,
+          onUnarchive: _onAppbarUnArchiveActionPressed,
+          onArchive: _onAppbarArchiveActionPressed,
+          onClone: _onAppbarCloneActionPressed,
+          onExport: _onAppbarExportAllActionPressed,
+          onDelete: _onAppbarDeleteActionPressed,
+          onGroupModify: _openHabitGroupModifyDialog,
+          onStatusModify: _onHabitStatusModifyPressed,
+        ),
+        onCalendarToggleExpandPressed: _onAppbarLeftButtonPressed,
+      );
+    }
+    //#endregion
+
+    //#region habits list
+    Widget buildHabits(BuildContext context) {
+      return EnhancedSafeArea.edgeToEdgeSafe(
+        withSliver: true,
+        child: _HabitList(
+          horizonalScrollControllerGroup: _horizonalScrollControllerGroup,
+          reorderModel: AnimatedListReorderModel(
+            onReorderStart: _onHabitListReorderStart,
+            onReorderMove: _onHabitListReorderMove,
+            onReorderComplete: _onHabitListReorderComplete,
+          ),
+          onHabitSummaryDataPressed: _onHabitSummaryDataPressed,
+          onOpenRecordStatusDialog: _openRecordStatusDialog,
+          onChangeRecordStatus: _changeRecordStatus,
+        ),
+      );
+    }
+    //#endregion
+
+    //#region develop button
+    Widget buildDevelopSliverList(BuildContext context) {
+      return Selector<AppDeveloperViewModel, bool>(
+        selector: (context, vm) => vm.showDebugMenuOnDisplayView,
+        shouldRebuild: (previous, next) => previous != next,
+        builder: (context, displayDebugMenu, child) => SliverVisibility(
+          visible: displayDebugMenu,
+          sliver: EnhancedSafeArea.edgeToEdgeSafe(
+            withSliver: true,
+            child: HabitDisplayDevelopSliverList(
+              onAddCountHabitsPressed: (count, withGroups) async {
+                await debugAddMultiTempHabit(
+                  context,
+                  count: count,
+                  withGroups: withGroups,
+                );
+                if (!context.mounted) return;
+                context.read<AppEventBus>().push(
+                  const ReloadDataEvent(
+                    msg: "habit_display.debugAddMultiTempHabit",
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+    //#endregion
+
+    //#region bottom placeholder
+    Widget buildBottomPlaceHolder(BuildContext context) {
+      final isInEditMode = context.select<HabitSummaryViewModel, bool>(
+        (vm) => vm.isInEditMode,
+      );
+      final chrome =
+          widget.contextualChrome ??
+          context.resolveHabitDisplayContextualChrome(
+            isSelectionMode: isInEditMode,
+          );
+      return SliverToBoxAdapter(
+        child: FixedPagePlaceHolder(
+          minHeight: chrome.bottomPlaceholderHeight,
+          fixedButtonNaviHeight: chrome.fixedButtonNavigationHeight,
+        ),
+      );
+    }
+    //#endregion
+
+    //#region: empty image
+    Widget buildEmptyImage(BuildContext context) {
+      return _EmptyImage(
+        pinnedHeaderExtent: toolbarHeight + calendarHeaderHeight,
+      );
+    }
+    //#endregion
+
+    return RefreshIndicator(
+      notificationPredicate: (notification) {
+        final context = notification.context;
+        if (context == null) {
+          return defaultScrollNotificationPredicate(notification);
+        }
+        final summary = context.read<HabitSummaryViewModel>();
+        final sync = context.read<AppSyncWorkflowAccess>();
+        if (summary.isInEditMode || !sync.canStartSync) return false;
+        return defaultScrollNotificationPredicate(notification);
+      },
+      onRefresh: _onRefreshIndicatorTriggered,
+      edgeOffset:
+          toolbarHeight +
+          calendarHeaderHeight +
+          MediaQuery.paddingOf(context).top,
+      triggerMode: RefreshIndicatorTriggerMode.onEdge,
+      child: Stack(
+        children: [
+          buildEmptyImage(context),
+          CustomScrollView(
+            controller: _verticalScrollController,
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              buildAppbar(context),
+              const ChangelogBannerSliver(),
+              buildHabits(context),
+              buildDevelopSliverList(context),
+              buildBottomPlaceHolder(context),
+              if (kDebugMode) _buildScrollablePlaceHolder(context),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildSelectionBottomToolbar() => HabitCupertinoSelectBottomToolbar(
+    callbacks: HabitDisplaySelectAppBarCallbacks(
+      onSelectAll: _onAppbarSelectAllActionPressed,
+      onExport: _onAppbarExportAllActionPressed,
+      onUnarchive: _onAppbarUnArchiveActionPressed,
+      onArchive: _onAppbarArchiveActionPressed,
+      onDelete: _onAppbarDeleteActionPressed,
+      onGroupModify: _openHabitGroupModifyDialog,
+      onStatusModify: _onHabitStatusModifyPressed,
+      onEdit: _onAppbarEditActionPressed,
+      onClone: _onAppbarCloneActionPressed,
+    ),
+  );
+
+  void handlePageDismiss() {
+    if (!(mounted && _vm.mounted)) return;
+    if (_searchFilterMenuController.isOpen) {
+      _searchFilterMenuController.close();
+      return;
+    }
+    if (_vm.isInEditMode) {
+      _vm.exitEditMode();
+      return;
+    }
+    if (_vm.isInSearchMode) {
+      _vm.exitSearchMode();
+      return;
+    }
+    if (_vm.isCalendarExpanded) {
+      _vm.collapseCalendar();
+    }
+  }
+}
+
+class _HabitDisplayAppBar extends StatelessWidget {
+  const _HabitDisplayAppBar({
+    required this.geometry,
+    required this.isCalendarExpanded,
+    required this.toolbarHeight,
+    required this.calendarHeight,
+    required this.calendarItemPadding,
+    required this.calendarTrackPadding,
+    required this.horizonalScrollControllerGroup,
+    required this.searchFilterMenuController,
+    required this.optionsCallbacks,
+    required this.selectCallbacks,
+    this.onInfo,
+    this.onOpenSettings,
+    this.onSelect,
+    this.onCalendarToggleExpandPressed,
+  });
+
+  final HabitListTileGeometry geometry;
+  final bool isCalendarExpanded;
+  final double toolbarHeight;
+  final double calendarHeight;
+  final EdgeInsetsGeometry calendarItemPadding;
+  final EdgeInsets calendarTrackPadding;
+  final LinkedScrollControllerGroup horizonalScrollControllerGroup;
+  final MenuController searchFilterMenuController;
+  final HabitDisplayOptionsCallbacks optionsCallbacks;
+  final HabitDisplaySelectAppBarCallbacks selectCallbacks;
+  final VoidCallback? onInfo;
+  final VoidCallback? onOpenSettings;
+  final VoidCallback? onSelect;
+  final ValueChanged<bool>? onCalendarToggleExpandPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final (sortType, sortDirection) = context
+        .select<
+          HabitsSortViewModel,
+          (HabitDisplaySortType, HabitDisplaySortDirection)
+        >((vm) => (vm.sortType, vm.sortDirection));
+    final (groupType, groupDirection) = context
+        .select<
+          HabitsGroupingViewModel,
+          (HabitDisplayGroupType?, HabitDisplaySortDirection)
+        >((vm) => (vm.groupType, vm.groupDirection));
+    final groupingVisible = context
+        .select<AppExperimentalFeatureViewModel, bool>(
+          (vm) => vm.habitGrouping,
+        );
+    final displayFilter = context
+        .select<HabitsFilterViewModel, HabitsDisplayFilter>(
+          (vm) => vm.habitsDisplayFilter,
+        );
+    final themeType = context.select<AppThemeViewModel, AppThemeType>(
+      (vm) => vm.themeType,
+    );
+
+    return HabitDisplayAppBar(
+      geometry: geometry,
+      isCalendarExpanded: isCalendarExpanded,
+      toolbarHeight: toolbarHeight,
+      calendarHeight: calendarHeight,
+      calendarItemPadding: calendarItemPadding,
+      calendarTrackPadding: calendarTrackPadding,
+      horizonalScrollControllerGroup: horizonalScrollControllerGroup,
+      searchFilterMenuController: searchFilterMenuController,
+      config: HabitDisplayViewAppBarConfig(
+        onInfo: onInfo,
+        onOpenSettings: onOpenSettings,
+        onSelect: onSelect,
+        config: HabitDisplayConfig(
+          sortType: sortType,
+          sortDirection: sortDirection,
+          groupType: groupType,
+          groupDirection: groupDirection,
+          groupingVisible: groupingVisible,
+          displayFilter: displayFilter,
+          themeType: themeType,
+        ),
+        callbacks: optionsCallbacks,
+      ),
+      selectCallbacks: selectCallbacks,
+      onCalendarToggleExpandPressed: onCalendarToggleExpandPressed,
+    );
+  }
+}
+
+class _HabitList extends StatefulWidget {
+  final LinkedScrollControllerGroup horizonalScrollControllerGroup;
+  final AnimatedListBaseReorderModel? reorderModel;
+  final void Function(HabitUUID uuid)? onHabitSummaryDataPressed;
+  final OnHabitSummaryPressCallback? onOpenRecordStatusDialog;
+  final OnHabitSummaryPressCallback? onChangeRecordStatus;
+
+  const _HabitList({
+    required this.horizonalScrollControllerGroup,
+    this.reorderModel,
+    this.onHabitSummaryDataPressed,
+    this.onOpenRecordStatusDialog,
+    this.onChangeRecordStatus,
+  });
+
+  @override
+  State<_HabitList> createState() => _HabitListState();
+}
+
+class _HabitListState extends State<_HabitList> {
+  late HabitSummaryViewModel _vm;
+
+  late final AnimatedListDiffListDispatcher<HabitSortCache> _dispatcher;
+
+  LinkedScrollControllerGroup get _effectiveHorizonalScrollControllerGroup =>
+      widget.horizonalScrollControllerGroup;
+
+  @override
+  void initState() {
+    appLog.build.debug(context, ex: ["init"]);
+    super.initState();
+    _vm = context.read<HabitSummaryViewModel>()
+      ..addListener(_onViewModelNotified);
+    _dispatcher = buildDispatcher();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final vm = context.read<HabitSummaryViewModel>();
+    if (vm != _vm) {
+      _vm.removeListener(_onViewModelNotified);
+      _vm = vm..addListener(_onViewModelNotified);
+    }
+  }
+
+  @override
+  void dispose() {
+    _dispatcher.discard();
+    _vm.removeListener(_onViewModelNotified);
+    super.dispose();
+  }
+
+  void _onViewModelNotified() {
+    _dispatcher.dispatchNewList(_vm.currentHabitList);
+  }
+
+  @visibleForTesting
+  AnimatedListDiffListDispatcher<HabitSortCache> buildDispatcher() =>
+      AnimatedListDiffListDispatcher<HabitSortCache>(
+        controller: AnimatedListController(),
+        itemBuilder: (context, element, data) {
+          if (data.measuring) {
+            return const _HabitListItemMeasurer();
+          } else if (element is GroupHeaderSortCache) {
+            return _GroupHeaderTile(header: element);
+          } else if (element is HabitSummaryDataSortCache) {
+            return _HabitListItem(
+              uuid: element.uuid,
+              horizonalScrollControllerGroup:
+                  _effectiveHorizonalScrollControllerGroup,
+              onHabitSummaryDataPressed: widget.onHabitSummaryDataPressed,
+              onChangeRecordStatus: widget.onChangeRecordStatus,
+              onOpenRecordStatusDialog: widget.onOpenRecordStatusDialog,
+            );
+          } else {
+            return const SizedBox.shrink();
+          }
+        },
+        currentList: _vm.currentHabitList,
+        comparator: AnimatedListDiffListComparator<HabitSortCache>(
+          sameItem: (a, b) => a.isSameItem(b),
+          sameContent: (a, b) => a.isSameContent(b),
+        ),
+      );
+
+  @visibleForTesting
+  Future<void> loadData() async {
+    if (!mounted) return;
+    final minBarShowTimeFuture = Future.delayed(kHabitListFutureLoadDuration);
+    if (!_vm.hasLoad) {
+      await Future.wait([_vm.loadData(), minBarShowTimeFuture]);
+      if (!(mounted && _vm.mounted)) return;
+    }
+    if (_vm.consumeClearSnackBarFlag()) {
+      ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Selector<HabitSummaryViewModel, (bool, bool)>(
+      selector: (context, vm) => (vm.hasLoad, vm.consumeForceReloadFlag()),
+      shouldRebuild: (previous, next) => previous.$1 != next.$1 || next.$2,
+      builder: (context, _, child) => FutureBuilder(
+        future: loadData(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return SliverFillRemaining(
+              hasScrollBody: false,
+              child: LoadErrorPlaceholder(
+                onRetry: () {
+                  if (!(mounted && _vm.mounted)) return;
+                  _vm.requestReload();
+                },
+              ),
+            );
+          }
+
+          return AnimatedSliverList(
+            controller: _dispatcher.controller,
+            delegate: AnimatedSliverChildBuilderDelegate(
+              (context, index, data) => _dispatcher.builder(
+                context,
+                _vm.currentHabitList,
+                index,
+                data,
+              ),
+              _vm.currentHabitList.length,
+              animator: kHabitContentListAnimator,
+              addAnimatedElevation: kCommonEvalation,
+              morphDuration: kEditModeChangeAnimateDuration,
+              reorderModel: widget.reorderModel,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HabitListItemMeasurer extends StatelessWidget {
+  const _HabitListItemMeasurer();
+
+  @override
+  Widget build(BuildContext context) {
+    final height = context.select<AppCompactUISwitcherViewModel, double>(
+      (vm) => vm.appHabitDisplayListTileHeight,
+    );
+    return SizedBox(height: height);
+  }
+}
+
+class _GroupHeaderTile extends StatefulWidget {
+  final GroupHeaderSortCache header;
+
+  const _GroupHeaderTile({required this.header});
+
+  @override
+  State<_GroupHeaderTile> createState() => _GroupHeaderTileState();
+}
+
+class _GroupHeaderTileState extends State<_GroupHeaderTile> {
+  final _menuController = MenuController();
+
+  bool get _canOpen => widget.header.groupUUID != null;
+
+  void _openMenu({Offset? position}) {
+    if (!_canOpen) return;
+    _menuController.open(position: position);
+  }
+
+  void _handleSecondaryTapDown(TapDownDetails details) {
+    if (!_canOpen) return;
+    _menuController.open(position: details.localPosition);
+  }
+
+  void _handleLongPressStart(LongPressStartDetails details) {
+    _openMenu(position: details.localPosition);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final isExpanded = context.select<HabitSummaryViewModel, bool>(
+      (vm) => !vm.isGroupCollapsed(widget.header.groupUUID),
+    );
+    final allCollapsed = context.select<HabitSummaryViewModel, bool>(
+      (vm) => vm.areAllGroupsCollapsed,
+    );
+    return GestureDetector(
+      onSecondaryTapDown: _handleSecondaryTapDown,
+      onLongPressStart: _handleLongPressStart,
+      child: MenuAnchor(
+        animated: true,
+        controller: _menuController,
+        menuChildren: [
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.drag_handle),
+            onPressed: () {
+              if (!mounted) return;
+              naviToGroupManagePage(
+                context: context,
+                selectedGroupId: widget.header.groupUUID,
+              );
+            },
+            child: Text(l10n?.groupHeader_menu_manage ?? 'Manage'),
+          ),
+          MenuItemButton(
+            leadingIcon: Icon(
+              allCollapsed ? Icons.unfold_more : Icons.unfold_less,
+            ),
+            onPressed: () {
+              if (!mounted) return;
+              context.read<HabitSummaryViewModel>().toggleAllGroups();
+            },
+            child: Text(
+              allCollapsed
+                  ? (l10n?.groupHeader_menu_expandAll ?? 'Expand all')
+                  : (l10n?.groupHeader_menu_collapseAll ?? 'Collapse all'),
+            ),
+          ),
+        ],
+        child: GroupHeader(
+          header: widget.header,
+          isExpanded: isExpanded,
+          onTap: () {
+            if (_menuController.isOpen) {
+              _menuController.close();
+              return;
+            }
+            context.read<HabitSummaryViewModel>().toggleGroup(
+              widget.header.groupUUID,
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _HabitListItemRecordCallbackResolver {
+  final _HabitListItem widget;
+  final UserAction changeRecordStatusAction;
+  final UserAction openRecordStatusDialogAction;
+
+  const _HabitListItemRecordCallbackResolver(
+    this.widget, {
+    required this.changeRecordStatusAction,
+    required this.openRecordStatusDialogAction,
+  });
+
+  OnHabitSummaryPressCallback? resolve(UserAction action) =>
+      (changeRecordStatusAction == action
+          ? widget.onChangeRecordStatus
+          : null) ??
+      (openRecordStatusDialogAction == action
+          ? widget.onOpenRecordStatusDialog
+          : null);
+}
+
+class _HabitListItem extends StatelessWidget {
+  final HabitUUID uuid;
+  final LinkedScrollControllerGroup horizonalScrollControllerGroup;
+  final void Function(HabitUUID uuid)? onHabitSummaryDataPressed;
+  final OnHabitSummaryPressCallback? onOpenRecordStatusDialog;
+  final OnHabitSummaryPressCallback? onChangeRecordStatus;
+
+  const _HabitListItem({
+    required this.uuid,
+    required this.horizonalScrollControllerGroup,
+    this.onHabitSummaryDataPressed,
+    this.onOpenRecordStatusDialog,
+    this.onChangeRecordStatus,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final crtDate = DateChangeProvider.of(context).dateTime;
+    final (data, endedDate, isSelected, isInEditMode, isCalendarExpanded, _) =
+        context.select<
+          HabitSummaryViewModel,
+          (HabitSummaryData?, HabitDate?, bool, bool, bool, Key)
+        >(
+          (vm) => (
+            vm.getHabit(uuid),
+            vm.earliestSummaryDataStartDate?.startDate,
+            vm.isHabitSelected(uuid),
+            vm.isInEditMode,
+            vm.isCalendarExpanded,
+            vm.getHabitInsideVersion(uuid),
+          ),
+        );
+    final displayPageOccupyPrt = context.select<AppThemeViewModel, int>(
+      (vm) => vm.displayPageOccupyPrt,
+    );
+    final (compactVisual, height, columnExtent) = context
+        .select<AppCompactUISwitcherViewModel, (bool, double, double)>(
+          (vm) => (
+            vm.flag,
+            vm.appHabitDisplayListTileHeight,
+            vm.appHabitDisplayColumnExtent,
+          ),
+        );
+    final geometry = HabitListTileGeometry.fromExpansionState(
+      columnExtent: columnExtent,
+      isExpanded: isCalendarExpanded,
+      collapsedViewportFraction: displayPageOccupyPrt / 100,
+      expandedViewportFraction: kDefaultHabitCalendarBarExtendedPrt,
+    );
+    final (changeRecordStatusAction, openRecordStatusDialogAction) = context
+        .select<HabitRecordOpConfigViewModel, (UserAction, UserAction)>(
+          (vm) => (vm.changeRecordStatus, vm.openRecordStatusDialog),
+        );
+    final actionResolver = _HabitListItemRecordCallbackResolver(
+      this,
+      changeRecordStatusAction: changeRecordStatusAction,
+      openRecordStatusDialogAction: openRecordStatusDialogAction,
+    );
+    if (data == null) {
+      appLog.build.warn(
+        context,
+        ex: ["data not found", uuid],
+        name: "_HabitListItem",
+      );
+      return const SizedBox.shrink();
+    }
+
+    final tile = HabitDisplayListTile(
+      startDate: crtDate,
+      endedData: endedDate,
+      isSelected: isSelected,
+      isInEditMode: isInEditMode,
+      isCalendarExpanded: isCalendarExpanded,
+      compactVisual: compactVisual,
+      height: height,
+      trackPadding: kDefaultHabitListTileTrackPadding,
+      geometry: geometry,
+      data: data,
+      horizonalScrollControllerGroup: horizonalScrollControllerGroup,
+      onHabitSummaryDataPressed: onHabitSummaryDataPressed,
+      onHabitRecordPressed: actionResolver.resolve(UserAction.tap),
+      onHabitRecordLongPressed: actionResolver.resolve(UserAction.longTap),
+      onHabitRecordDoublePressed: actionResolver.resolve(UserAction.doubleTap),
+    );
+
+    appLog.build.debug(context, ex: ["habit", uuid], name: "_HabitListItem");
+    return tile;
+  }
+}
+
+enum EmptyImageMode { normal, search }
+
+class _EmptyImage extends StatefulWidget {
+  final double pinnedHeaderExtent;
+
+  const _EmptyImage({required this.pinnedHeaderExtent});
+
+  @override
+  State<_EmptyImage> createState() => _EmptyImageState();
+}
+
+class _EmptyImageState extends State<_EmptyImage> {
+  bool _initialEmptyConsumed = false;
+  EmptyImageMode? _lastMode;
+  late EmptyImageMode _mode;
+  late HabitSummaryViewModel _vm;
+
+  @override
+  void initState() {
+    super.initState();
+    _vm = context.read<HabitSummaryViewModel>();
+    _mode = _vm.isInSearchMode ? EmptyImageMode.search : EmptyImageMode.normal;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final vm = context.read<HabitSummaryViewModel>();
+    if (_vm != vm) {
+      _vm = vm;
+    }
+    _lastMode = _mode;
+    _mode = _vm.isInSearchMode ? EmptyImageMode.search : EmptyImageMode.normal;
+
+    final hasLoaded = _vm.hasLoaded;
+    if (!_initialEmptyConsumed && hasLoaded) {
+      _initialEmptyConsumed = true;
+      return;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (habitCount, _, _) = context
+        .select<HabitSummaryViewModel, (int, bool, bool)>(
+          (vm) => (vm.currentHabitList.length, vm.isInSearchMode, vm.hasLoaded),
+        );
+    final offsetHeight = -widget.pinnedHeaderExtent;
+    final changeDuration = _lastMode != _mode && habitCount > 0
+        ? Duration.zero
+        : kHabitListFutureLoadDuration;
+    final shouldShowImage = !_initialEmptyConsumed ? false : habitCount <= 0;
+
+    final image = L10nBuilder(
+      builder: (context, l10n) {
+        final theme = Theme.of(context);
+        const size = Size.square(300);
+        const padding = EdgeInsets.symmetric(horizontal: 100, vertical: 50);
+        final emptyImage = HabitDisplayEmptyImage(
+          key: const ValueKey("empty-image"),
+          size: size,
+          padding: padding,
+          style: HabitDisplayEmptyImageStyle(
+            fronBoardBackgroundColor: theme.colorScheme.surface,
+            backBoardBackgroundColor: theme.colorScheme.surfaceContainerHighest,
+            boardStrokeColor: theme.colorScheme.outlineVariant,
+            fronBoardTopColor: theme.colorScheme.primaryContainer,
+            fronBoardFirstLineColor: theme.colorScheme.primaryContainer,
+            fronBoardOtherLineColor: theme.colorScheme.outlineVariant,
+            fronBoardSubtitleLineColor: theme.colorScheme.outlineVariant
+                .lighten(0.14),
+            backgroundCirlcColor: theme.colorScheme.outlineVariant.lighten(
+              0.16,
+            ),
+          ),
+          descChild: l10n != null
+              ? Text(l10n.habitDisplay_emptyImage_text_01)
+              : null,
+        );
+        final notFoundImage = Opacity(
+          key: const ValueKey("not-found-image"),
+          opacity: 0.8,
+          child: NotFoundImage(
+            size: size,
+            padding: padding,
+            style: NotFoundImageStyle.inDefault.copyWith(
+              backBoardBackgroundColor:
+                  theme.colorScheme.surfaceContainerHighest,
+              backBoardPaperColor: theme.colorScheme.primaryContainer,
+              fronBoardPaperColor: theme.colorScheme.primary,
+              fronBoardPaperShadowColor: theme.colorScheme.outlineVariant,
+              magnifierHandleColor: theme.colorScheme.error,
+              magnifierStrokeColor: theme.colorScheme.error,
+            ),
+            descChild: l10n != null
+                ? Selector<HabitSummaryViewModel, String>(
+                    selector: (context, vm) => vm.searchOptions.keyword,
+                    builder: (context, keyword, child) => Text(
+                      keyword.isEmpty
+                          ? l10n.habitDisplay_notFoundImage_text_01
+                          : l10n.habitDisplay_notFoundImage_text_02(keyword),
+                    ),
+                  )
+                : null,
+          ),
+        );
+        return AnimatedSwitcher(
+          duration: changeDuration,
+          child: switch (_mode) {
+            EmptyImageMode.search => notFoundImage,
+            _ => emptyImage,
+          },
+        );
+      },
+    );
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) => Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: constraints.copyWith(
+              maxHeight: math.max(constraints.maxHeight + offsetHeight, 0),
+            ),
+            child: AnimatedOpacity(
+              opacity: shouldShowImage ? 1.0 : 0.0,
+              duration: changeDuration,
+              child: image,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

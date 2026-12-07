@@ -1,0 +1,152 @@
+# This file contains the fastlane.tools configuration
+# You can find the documentation at https://docs.fastlane.tools
+#
+# For a list of all available actions, check out
+#
+#     https://docs.fastlane.tools/actions
+#
+# For a list of all available plugins, check out
+#
+#     https://docs.fastlane.tools/plugins/available-plugins
+#
+
+# Uncomment the line if you want fastlane to automatically update itself
+# update_fastlane
+
+require_relative "../../fastlane/deploy_lane_helper"
+require_relative "../../fastlane/match_signing_helper"
+require_relative "../../fastlane/testflight_changelog_helper"
+
+default_platform(:mac)
+
+platform :mac do
+  desc "Clean environment"
+  lane :clean do
+    sh <<~EOS
+      cd ../..
+      .flutter/bin/flutter clean
+      .flutter/bin/flutter precache --macos
+      .flutter/bin/flutter pub get
+    EOS
+  end
+
+  desc "Run Flutter unit tests"
+  lane :test do
+    sh "../../.flutter/bin/flutter test"
+  end
+
+  desc "Build Flutter app for a specified flavor (default: f_generic)"
+  lane :build do |options|
+    flavor = options[:flavor] || "f_generic"
+    arguments = ["../../.flutter/bin/flutter", "build", "macos", "--flavor", flavor, "--config-only"]
+    distribution = options[:distribution].to_s
+    arguments << "--dart-define=APP_DISTRIBUTION=#{distribution}" unless distribution.empty?
+    sh(*arguments)
+  end
+
+  desc "Push a new release build to the App Store"
+  lane :deploy do |options|
+    setup_ci
+
+    app_store_connect_api_key if ENV["APP_STORE_CONNECT_API_KEY_KEY_ID"]
+
+    flavor = options[:flavor] || "f_store"
+    do_build = DeployLaneHelper.option_enabled?(options, :build, default: true)
+    do_clean = DeployLaneHelper.option_enabled?(options, :clean, default: true)
+    force_build = DeployLaneHelper.option_enabled?(options, :force_build, default: false)
+    track = options[:track] || "alpha"
+    dry_run = DeployLaneHelper.dry_run_enabled?(options)
+    pkg_path = File.expand_path("../../build/macos/Build/Fastlane/Release-#{flavor}", __dir__)
+    pkg_artifact = File.join(pkg_path, "mhabit.pkg")
+    artifact_exists = File.exist?(pkg_artifact)
+    should_build = force_build || do_build
+
+    if !do_build && !artifact_exists && !force_build
+      UI.user_error!(
+        "Missing existing build artifact at #{pkg_artifact}. Remove build:false or pass force_build:true."
+      )
+    end
+
+    UI.important("force_build:true overrides build:false") if force_build && !do_build
+    UI.message("Reusing existing PKG at #{pkg_artifact}") if artifact_exists && !should_build
+    UI.message("No PKG found at #{pkg_artifact}; building before upload") if do_build && !artifact_exists && !force_build
+
+    if do_clean && should_build
+      clean()
+    elsif do_clean
+      UI.message("Skipping clean because the existing PKG will be reused")
+    end
+
+    if should_build
+      if is_ci
+        app_identifier = CredentialsManager::AppfileConfig.try_fetch_value(:app_identifier)
+        match(type: "appstore", additional_cert_types: ["mac_installer_distribution"])
+        update_code_signing_settings(
+          path: "Runner.xcodeproj",
+          use_automatic_signing: false,
+          code_sign_identity: "Apple Distribution",
+          team_id: MatchSigningHelper.appstore_env(app_identifier, "team-id", platform: "macos"),
+          profile_name: MatchSigningHelper.appstore_env(app_identifier, "profile-name", platform: "macos"),
+          targets: ["Runner"],
+          build_configurations: ["Release-#{flavor}"]
+        )
+      else
+        # Keep Xcode's "Automatic" signing in the project as-is, just fetch the
+        # existing cert/profile from the match storage into the local keychain.
+        match(type: "appstore", additional_cert_types: ["mac_installer_distribution"], readonly: true)
+      end
+      build(flavor: flavor, distribution: "app_store")
+      build_mac_app(
+        workspace: "Runner.xcworkspace",
+        scheme: flavor,
+        export_method: "app-store",
+        output_directory: pkg_path
+      )
+    end
+
+    if track == "public"
+      DeployLaneHelper.report_dry_run_verify_only(artifact: pkg_artifact, track: track) if dry_run
+
+      upload_to_app_store(
+        pkg: pkg_artifact,
+        verify_only: dry_run,
+        submit_for_review: !dry_run,
+        force: is_ci,
+        precheck_include_in_app_purchases: DeployLaneHelper.precheck_include_in_app_purchases?
+      )
+    else
+      changelog, localized_build_info = TestflightChangelogHelper.load_for_lane(
+        lane_dir: __dir__,
+        flavor: flavor,
+        pubspec_path: File.expand_path("../../pubspec.yaml", __dir__),
+        build_number: options[:changelog_build_number]&.to_s
+      )
+      upload_options = {
+        pkg: pkg_artifact,
+        uses_non_exempt_encryption: true,
+        changelog: changelog,
+        localized_build_info: localized_build_info
+      }
+
+      if dry_run
+        DeployLaneHelper.report_dry_run_skip(
+          action: "upload_to_testflight",
+          artifact: upload_options[:pkg],
+          track: track,
+          locales: localized_build_info.keys
+        )
+        next
+      end
+
+      if track == "beta"
+        upload_to_testflight(
+          **upload_options,
+          distribute_external: true,
+          groups: ["Beta"]
+        )
+      else
+        upload_to_testflight(**upload_options)
+      end
+    end
+  end
+end

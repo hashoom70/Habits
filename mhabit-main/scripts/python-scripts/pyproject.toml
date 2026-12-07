@@ -1,0 +1,23 @@
+[tool.poetry]
+name = "mhabit-python-scripts"
+version = "0.1.0"
+description = "Python scripts for mhabit project"
+authors = ["Fries_I23"]
+license = "Apache-2.0"
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = ">=3.9"
+
+[tool.poetry.group.test]
+optional = true
+
+[tool.poetry.group.test.dependencies]
+pytest = ">=8.3,<9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
