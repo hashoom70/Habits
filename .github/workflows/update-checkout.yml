@@ -1,0 +1,28 @@
+name: Update all checkout actions
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Update all workflows
+        run: |
+          find .github/workflows -type f \( -name "*.yml" -o -name "*.yaml" \) \
+            -exec sed -i 's/actions\/checkout@v4/actions\/checkout@v5/g' {} +
+
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/
+          git diff --cached --quiet || git commit -m "Update checkout actions to v5"
+          git push
