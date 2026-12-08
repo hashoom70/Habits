@@ -418,7 +418,7 @@ class _HabitReminderRuntime {
             await clearHabitReminderSuppression(reminderId);
             await cancelReminder();
           } else if (!todayLogged && !dismissedToday && snoozed) {
-            // Preserve the user's active 1-hour snooze schedule.
+            // Preserve the user's active snooze schedule.
             return;
           } else {
             if (todayLogged || dismissedToday) {
