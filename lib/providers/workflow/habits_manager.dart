@@ -16,6 +16,7 @@ import 'dart:async';
 
 import 'package:collection/collection.dart';
 
+import '../../common/consts.dart';
 import '../../common/types.dart';
 import '../../extensions/iterable_extensions.dart';
 import '../../logging/helper.dart';
@@ -28,11 +29,18 @@ import '../../models/habit_import.dart';
 import '../../models/habit_repo_actions.dart';
 import '../../models/habit_summary.dart';
 import '../../reminders/notification_channel.dart';
+import '../../reminders/notification_data.dart'
+    show
+        clearHabitReminderSuppression,
+        isHabitReminderDismissedToday,
+        isHabitReminderSnoozed,
+        readStickyNotificationsEnabled;
 import '../../reminders/notification_id_range.dart';
 import '../../reminders/notification_service.dart';
 import '../../storage/db/handlers/habit.dart';
 import '../../storage/db/handlers/record.dart';
 import '../../storage/db_helper_provider.dart';
+import '../../utils/app_clock.dart';
 import '../support/commons.dart';
 import 'app_notify_config.dart';
 
@@ -304,6 +312,8 @@ abstract interface class HabitsDisplayAccess {
 
 abstract interface class HabitDetailAccess implements HabitsDisplayAccess {
   Future<HabitDetailData?> loadHabitDetailData(HabitUUID uuid);
+
+  Future<HabitDBCell?> updateHabitDesc(HabitUUID uuid, String desc);
 }
 
 abstract interface class HabitFormAccess {
@@ -356,6 +366,28 @@ class _HabitReminderRuntime {
     required NotificationChannelData channelData,
   }) async {
     final reminderId = getHabitReminderId(data.id);
+    final today = HabitDate.now();
+
+    bool isTodayLogged() {
+      final record = data.getRecordByDate(today);
+      return (record != null && record.status != HabitRecordStatus.unknown) ||
+          data.isRecordAutoComplated(today);
+    }
+
+    final todayLogged = isTodayLogged();
+    final stickyEnabled = await readStickyNotificationsEnabled();
+    final dismissedToday = await isHabitReminderDismissedToday(
+      reminderId,
+      today.epochDay,
+    );
+    final snoozed = await isHabitReminderSnoozed(reminderId, DateTime.now());
+
+    DateTime? nextRemindBase() {
+      if (!todayLogged && !dismissedToday) return null;
+      final now = DateTime.now();
+      final todayStart = DateTime(now.year, now.month, now.day);
+      return todayStart.add(const Duration(days: 1));
+    }
 
     Future<bool> registerReminder() => _notificationService.regrHabitReminder(
       id: reminderId,
@@ -364,7 +396,13 @@ class _HabitReminderRuntime {
       quest: data.reminderQuest,
       reminder: data.reminder!,
       lastUntrackDate: data.firstUntrackedDate,
-      details: channelData.habitReminder,
+      details: habitReminderDetailsFor(
+        channelData.habitReminder,
+        numeric: data.dailyGoal != 1 || data.dailyGoalExtra != null,
+        sticky: stickyEnabled,
+        defaultGoal: data.habitOkValue,
+      ),
+      crtDate: nextRemindBase(),
     );
 
     Future<bool> cancelReminder() =>
@@ -373,8 +411,23 @@ class _HabitReminderRuntime {
     try {
       switch (data.status) {
         case HabitStatus.activated:
-          await (data.reminder != null ? registerReminder() : cancelReminder());
+          if (todayLogged) {
+            await clearHabitReminderSuppression(reminderId);
+          }
+          if (data.reminder == null) {
+            await clearHabitReminderSuppression(reminderId);
+            await cancelReminder();
+          } else if (!todayLogged && !dismissedToday && snoozed) {
+            // Preserve the user's active 1-hour snooze schedule.
+            return;
+          } else {
+            if (todayLogged || dismissedToday) {
+              await cancelReminder();
+            }
+            await registerReminder();
+          }
         case HabitStatus.archived || HabitStatus.deleted || HabitStatus.unknown:
+          await clearHabitReminderSuppression(reminderId);
           await cancelReminder();
       }
     } on Exception catch (e) {
@@ -613,6 +666,16 @@ class HabitsManager
         ? await habitDBHelper.queryHabitByUUID(habitUUID)
         : null;
     return result;
+  }
+
+  @override
+  Future<HabitDBCell?> updateHabitDesc(HabitUUID uuid, String desc) async {
+    final now = AppClock().now().millisecondsSinceEpoch ~/ onSecondMS;
+    return _updateExistHabitToDB(
+      HabitDBCell(uuid: uuid, desc: desc, modifyT: now),
+      withReminder: false,
+      returnResult: true,
+    );
   }
 
   @override
