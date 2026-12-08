@@ -273,8 +273,13 @@ class _HabitsTodayController {
   List<HabitSortCache> _lastHabits = const [];
 
   VoidCallback? _onChanged;
+  bool _disposed = false;
 
   _HabitsTodayController(this.context);
+
+  /// False once the page is gone, so async work started earlier (a dialog, a
+  /// database write) stops touching the context and the callbacks.
+  bool get _isActive => !_disposed && context.mounted;
 
   List<HabitSortCache> get habits => _vm.currentHabitList;
   HabitsTodayViewModel get vm => _vm;
@@ -294,6 +299,7 @@ class _HabitsTodayController {
   }
 
   void dispose() {
+    _disposed = true;
     _vm.removeListener(_handleVmChanged);
     _onChanged = null;
   }
@@ -346,6 +352,10 @@ class _HabitsTodayController {
     final date = HabitRecordDate.now();
     final crtNum = data.getEffectiveDailyValue(date);
     final record = data.getRecordByDate(date);
+    final initReason = await _vm.loadRecordReason(data, date) ?? '';
+    if (!_isActive) return;
+    var skipApplied = false;
+    var savedNote = initReason;
 
     final result = await showHabitRecordCustomNumberPickerDialog(
       context: context,
@@ -359,14 +369,39 @@ class _HabitsTodayController {
       recordDate: date,
       targetExtraValue: data.dailyGoalExtra,
       color: data.color,
+      initialNote: initReason,
+      onSkip: (note) async {
+        skipApplied = true;
+        final res = await _vm.changeRecordStatus(uuid, reason: note);
+        if (_isActive && res != null) {
+          _onRecordChangeConfirmed(uuid, res, reason: note);
+        }
+      },
+      onNoteSaved: (note) {
+        savedNote = note;
+      },
       onDelete: record != null ? () => _vm.deleteRecord(uuid) : null,
     );
 
-    if (result == null || result == record?.value) return;
+    if (skipApplied) return;
+    final noteChanged = savedNote != initReason;
+    if (result == null || (result == record?.value && !noteChanged)) return;
 
-    _vm.changeRecordValue(uuid, result).then((record) {
-      if (record != null) _onRecordChangeConfirmed(uuid, record);
-    });
+    _vm
+        .changeRecordValue(
+          uuid,
+          result,
+          reason: noteChanged ? savedNote : null,
+        )
+        .then((record) {
+          if (record != null) {
+            _onRecordChangeConfirmed(
+              uuid,
+              record,
+              reason: noteChanged ? savedNote : null,
+            );
+          }
+        });
   }
 
   Future<void> onSkipWith(HabitUUID uuid) async {
