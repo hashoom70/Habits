@@ -12,23 +12,15 @@ jobs:
         run: |
           unzip -o patch.zip -d .
           sed -i "s/applicationId 'io.github.friesi23.mhabit'/applicationId 'io.github.friesi23.mhabit.personal'/" android/app/build.gradle
-          python3 - <<'PY'
-          p = 'pubspec.yaml'
-          s = open(p, encoding='utf-8').read()
-          block = (
-              "  fonts:\n"
-              "    - family: NotoSans\n"
-              "      fonts:\n"
-              "        - asset: assets/fonts/NotoSans-Regular.ttf\n"
-              "        - asset: assets/fonts/NotoSans-Bold.ttf\n"
-              "          weight: 700\n"
-          )
-          if 'family: NotoSans' not in s:
-              s = s.replace("  fonts:\n", block, 1)
-          open(p, 'w', encoding='utf-8').write(s)
-          PY
           grep -n "applicationId" android/app/build.gradle
-          grep -n "NotoSans" pubspec.yaml
+      - name: Verify the compile fixes are in the build tree
+        run: |
+          set -e
+          echo "--- habits_manager.dart imports"
+          grep -n "utils/app_clock.dart" lib/providers/workflow/habits_manager.dart
+          grep -n "common/consts.dart" lib/providers/workflow/habits_manager.dart
+          echo "--- page_today.dart lifecycle"
+          grep -n "_disposed\|_isActive" lib/pages/habits_display/page_today.dart
       - uses: ./.github/actions/setup_jdk
       - uses: ./.github/actions/setup_flutter
       - uses: ./.github/actions/patch_android_jni_build_id
