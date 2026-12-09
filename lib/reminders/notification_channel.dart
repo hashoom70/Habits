@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:ui' show PlatformDispatcher;
+
+import 'package:flutter_local_notifications/flutter_local_notifications.dart' as fln;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart'
     hide
         AndroidNotificationDetails,
@@ -25,6 +28,13 @@ import 'package:material_ui/material_ui.dart' show Colors;
 import '../common/app_info.dart';
 import '../l10n/localizations.dart';
 import '../logging/helper.dart';
+import 'notification_data.dart'
+    show
+        habitReminderDoneActionId,
+        habitReminderNotDoneActionId,
+        habitReminderSkipActionId,
+        habitReminderSnoozeActionId,
+        habitReminderValueActionId;
 import 'notification_details.dart';
 import 'notification_service.dart';
 
@@ -75,6 +85,105 @@ enum NotificationChannelId {
     NotificationChannelId.appSyncFailed => l10n?.channelDesc_appSyncFailed,
     _ => null,
   };
+}
+
+/// Notification buttons for a habit reminder. Plain habits get done / not
+/// done / skip; numeric habits get done / enter value (inline text field) /
+/// not done. They run in the background without opening the app.
+String? _formatGoalBadge(num? defaultGoal) {
+  if (defaultGoal == null) return null;
+  if (defaultGoal % 1 == 0) return defaultGoal.toInt().toString();
+  return defaultGoal.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+List<AndroidNotificationAction> habitReminderActions({
+  required bool numeric,
+  num? defaultGoal,
+  String? languageCode,
+}) {
+  final fa = (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
+      .startsWith('fa');
+  final goalBadge = numeric ? _formatGoalBadge(defaultGoal) : null;
+  // Persian labels are kept short, pure Persian (no Latin words, digits or
+  // brackets) so Android renders them with a clean, readable RTL shape.
+  final doneLabel = fa
+      ? 'انجام شد'
+      : (goalBadge != null ? 'Done ($goalBadge)' : 'Done');
+  final done = AndroidNotificationAction(
+    habitReminderDoneActionId,
+    doneLabel,
+    cancelNotification: false,
+  );
+  final secondAction = numeric
+      ? AndroidNotificationAction(
+          habitReminderValueActionId,
+          fa ? 'وارد کردن' : 'Enter value',
+          cancelNotification: false,
+          // Like Loop: opens the app with a small number dialog instead of
+          // an inline reply box.
+          showsUserInterface: true,
+        )
+      : AndroidNotificationAction(
+          habitReminderSkipActionId,
+          fa ? 'رد کردن' : 'Skip',
+          cancelNotification: false,
+          inputs: [
+            AndroidNotificationActionInput(
+              label: fa ? 'علت رد کردن (اختیاری)' : 'Skip reason (optional)',
+              choices: fa
+                  ? const ['بدون دلیل', 'انجام نشد', 'کمبود وقت', 'خستگی', 'بیماری', 'سفر']
+                  : const ['No reason', 'Not done', 'Busy', 'Tired', 'Sick', 'Travel'],
+            ),
+          ],
+        );
+  final snooze = AndroidNotificationAction(
+    habitReminderSnoozeActionId,
+    fa ? 'تعویق' : 'Snooze',
+    cancelNotification: false,
+  );
+  final notDone = AndroidNotificationAction(
+    habitReminderNotDoneActionId,
+    fa ? 'انجام نشد' : 'Not done',
+    cancelNotification: false,
+  );
+  return [done, secondAction, snooze, notDone];
+}
+
+/// Copy of [base] whose Android buttons fit the habit (plain or
+/// quantitative) and whose sticky / dismissal behavior respects [sticky].
+fln.NotificationDetails habitReminderDetailsFor(
+  fln.NotificationDetails base, {
+  required bool numeric,
+  bool sticky = false,
+  num? defaultGoal,
+  bool onlyAlertOnce = false,
+  bool silent = false,
+}) {
+  final android = base.android;
+  if (android == null) return base;
+  return fln.NotificationDetails(
+    android: fln.AndroidNotificationDetails(
+      android.channelId,
+      android.channelName,
+      channelDescription: android.channelDescription,
+      importance: android.importance,
+      priority: android.priority,
+      ongoing: sticky,
+      autoCancel: !sticky,
+      onlyAlertOnce: onlyAlertOnce,
+      silent: silent,
+      dismissIsolate: sticky ? NotificationDismissedIsolate.background : null,
+      actions: habitReminderActions(
+        numeric: numeric,
+        defaultGoal: defaultGoal,
+      ),
+    ),
+    iOS: base.iOS,
+    macOS: base.macOS,
+    linux: base.linux,
+    windows: base.windows,
+    web: base.web,
+  );
 }
 
 String _getChannelId(String channelId) {
@@ -130,6 +239,15 @@ class NotificationAndroidChannelData
              NotificationChannelId.habitReminder.getL10nChannelName(l10n),
              importance: Importance.high,
              priority: Priority.high,
+             // Sticky reminder: stays until the habit is logged. The
+             // notification is cancelled by the reminder update flow once
+             // today's record exists (see `_HabitReminderRuntime`).
+             ongoing: false,
+             autoCancel: true,
+             actions: habitReminderActions(
+               numeric: false,
+               languageCode: l10n?.localeName,
+             ),
            ),
        appReminder =
            appReminder ??

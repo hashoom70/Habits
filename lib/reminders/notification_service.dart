@@ -33,6 +33,7 @@ import '../models/habit_date.dart';
 import '../models/habit_reminder.dart';
 import '../reminders/notification_id_range.dart' as notifyid;
 import '../utils/app_clock.dart';
+import 'habit_notification_background.dart';
 import 'notification_channel.dart';
 import 'notification_data.dart';
 import 'notification_id_range.dart';
@@ -207,6 +208,8 @@ final class NotificationServiceImpl implements NotificationService {
     await plugin.initialize(
       settings: initializationSettings,
       onDidReceiveNotificationResponse: notificationTap,
+      onDidReceiveBackgroundNotificationResponse:
+          habitNotificationBackgroundTap,
     );
   }
 
@@ -378,24 +381,46 @@ final class NotificationServiceImpl implements NotificationService {
       );
       if (scheduledDate == null) return false;
 
-      final data = NotificationData<T>(
+      // The habit uuid rides in `child` so a tap can open that habit's page.
+      final data = NotificationData<String>(
         id: id,
         type: NotificationDataType.habitReminder,
         title: name,
         body: quest,
         channelId: NotificationChannelId.habitReminder,
         scheduledDate: scheduledDate,
+        child: uuid,
       );
 
-      final future = plugin.zonedSchedule(
+      // Repeat daily / weekly on the OS side so the reminder keeps coming
+      // after the app is closed or the phone reboots (like Loop). The app
+      // re-registers the exact next date whenever it refreshes reminders.
+      final DateTimeComponents? repeat = switch (reminder.type) {
+        HabitReminderType.day => DateTimeComponents.time,
+        HabitReminderType.week => DateTimeComponents.dayOfWeekAndTime,
+        _ => null,
+      };
+
+      Future<void> schedule(AndroidScheduleMode mode) => plugin.zonedSchedule(
         id: data.id,
         title: data.title,
         body: data.body,
         scheduledDate: tz.TZDateTime.from(scheduledDate, tz.local),
         notificationDetails: details,
-        androidScheduleMode: AndroidScheduleMode.inexact,
+        androidScheduleMode: mode,
+        matchDateTimeComponents: repeat,
         payload: data.toPayload(),
       );
+
+      // Exact alarms fire on time even in Doze; fall back to inexact when the
+      // exact-alarm permission is not available on this device.
+      final Future<void> future = () async {
+        try {
+          await schedule(AndroidScheduleMode.exactAllowWhileIdle);
+        } on PlatformException {
+          await schedule(AndroidScheduleMode.inexactAllowWhileIdle);
+        }
+      }();
       timeout == null
           ? await future
           : await future.timeout(timeout, onTimeout: () => null);
