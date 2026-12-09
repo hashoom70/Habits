@@ -62,11 +62,15 @@ import '../../providers/support/animation_scale_sync.dart';
 import '../../providers/workflow/app_reminder.dart';
 import '../../providers/workflow/app_support.dart';
 import '../../providers/workflow/app_sync.dart';
+import '../../models/app_event.dart';
+import '../../providers/workflow/app_event.dart';
 import '../../providers/workflow/habits_manager.dart';
+import '../../reminders/notification_data.dart' show consumeBackgroundRecordDirty;
 import '../../reminders/notification_channel.dart';
 import '../../routes/app_flow_page.dart';
 import '../../routes/app_navigation_branch.dart';
 import '../../routes/app_navigation_coordinator.dart';
+import '../../reminders/habit_notification_launcher.dart';
 import '../../routes/app_router.dart';
 import '../../routes/helpers/group_manage_helper.dart';
 import '../../routes/helpers/habit_create_helper.dart';
@@ -81,6 +85,7 @@ import '../../storage/profile_provider.dart';
 import '../../theme/app_theme_builder.dart';
 import '../../theme/color.dart';
 import '../../utils/app_clock.dart';
+import '../../utils/jalali_date.dart';
 import '../../widgets/widgets.dart';
 import '../app_error/entry.dart';
 import '../common/app_root_view.dart';
@@ -122,6 +127,7 @@ class AppEntry extends StatelessWidget {
     HabitSearchExperimentalFeature.new,
     HabitGroupingExperimentalFeature.new,
     AppNotifyConfigProfileHandler.new,
+    StickyNotificationsProfileHandler.new,
     AppLaunchEntryProfileHandler.new,
     AppThemeColorProfileHandler.new,
     AppLastChangelogVersionProfileHandler.new,
@@ -190,6 +196,12 @@ class _AppEntryState extends State<_AppEntry> {
           ),
     );
     _router = _buildRouter(initialBranch);
+    // Lets a tap on a habit reminder open that habit (and its action buttons
+    // work in the foreground), as in Loop.
+    HabitNotificationLauncher.instance.attach(
+      router: _router,
+      access: context.maybeRead<HabitsDisplayAccess>(),
+    );
   }
 
   GoRouter _buildRouter(AppNavigationBranch initialBranch) {
@@ -333,6 +345,7 @@ class _AppEntryState extends State<_AppEntry> {
 
   @override
   void dispose() {
+    HabitNotificationLauncher.instance.detach(_router);
     _router.dispose();
     _navigationCoordinator.dispose();
     _navigationChromeController.dispose();
@@ -653,6 +666,7 @@ final class _AppSyncPostInitBridge {
 }
 
 bool _isDesktopReminderDateChangeEnabled() => switch (defaultTargetPlatform) {
+  TargetPlatform.android ||
   TargetPlatform.linux ||
   TargetPlatform.macOS ||
   TargetPlatform.windows => true,
@@ -661,6 +675,7 @@ bool _isDesktopReminderDateChangeEnabled() => switch (defaultTargetPlatform) {
 
 final class _HabitReminderPostInitBridge {
   HabitsDisplayAccess? _access;
+  AppEventBus? _events;
   AppLifecycleListener? _lifecycleListener;
   DateChangeNotifier? _dateChangeNotifier;
   HabitDate? _lastDateTime;
@@ -668,10 +683,12 @@ final class _HabitReminderPostInitBridge {
 
   void sync(BuildContext context) {
     final access = context.maybeRead<HabitsDisplayAccess>();
+    final events = context.maybeRead<AppEventBus>();
     final dateChangeNotifier = _isDesktopReminderDateChangeEnabled()
         ? context.maybeRead<DateChangeNotifier>()
         : null;
     if (identical(_access, access) &&
+        identical(_events, events) &&
         identical(_dateChangeNotifier, dateChangeNotifier)) {
       return;
     }
@@ -679,6 +696,7 @@ final class _HabitReminderPostInitBridge {
     _lifecycleListener?.dispose();
     _dateChangeNotifier?.removeListener(_onDateChangeDetected);
     _access = access;
+    _events = events;
     _dateChangeNotifier = dateChangeNotifier;
     if (access == null) {
       _lifecycleListener = null;
@@ -708,6 +726,16 @@ final class _HabitReminderPostInitBridge {
     _access?.refreshHabitReminders(
       params: const HabitReminderRefreshParams.restart(),
     );
+    unawaited(_syncBackgroundCheckins());
+  }
+
+  Future<void> _syncBackgroundCheckins() async {
+    final dirty = await consumeBackgroundRecordDirty();
+    if (dirty) {
+      _events?.push(
+        const ReloadDataEvent(msg: 'background_notification_checkin'),
+      );
+    }
   }
 
   void _onDateChangeDetected() {
