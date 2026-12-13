@@ -140,7 +140,7 @@ class _HabitTodayListCardState extends State<HabitTodayListCard> {
       removeRight: true,
       child: ListTile(
         isThreeLine: true,
-        title: Text(data.name),
+        title: Text(data.name, maxLines: 2, overflow: TextOverflow.ellipsis),
         titleTextStyle: themeData.textTheme.titleLarge,
         trailing: const Icon(null),
         subtitle: Column(
@@ -155,6 +155,7 @@ class _HabitTodayListCardState extends State<HabitTodayListCard> {
                 subtitle: LinearProgressIndicator(value: data.progress / 100),
               ),
             ),
+
             SizedBox(
               width: double.infinity,
               child: getKeepDaysText(data.duringFromStartDate.inDays, l10n),

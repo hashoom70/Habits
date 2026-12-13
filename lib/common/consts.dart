@@ -177,8 +177,8 @@ const oneDayMilliseconds = oneDaySeconds * onSecondMS;
 // Unix timestamp: 2000/01/01
 const minHabitSecondsSinceEpoch = 946656000;
 const minHabitMillisecondsSinceEpoch = minHabitSecondsSinceEpoch * onSecondMS;
-// Unix timestamp: 2070/12/31
-const maxHabitSecondsSinceEpoch = 3187180800;
+// Unix timestamp: 2122/03/20 (= 1500/12/29 in the Jalali calendar)
+const maxHabitSecondsSinceEpoch = 4803408000;
 const maxHabitMillisecondsSinceEpoch = maxHabitSecondsSinceEpoch * onSecondMS;
 
 const defaultFrequencyPreWeekFreq = 3;

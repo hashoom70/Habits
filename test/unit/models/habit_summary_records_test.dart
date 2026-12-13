@@ -158,7 +158,7 @@ void main() {
       expect(result.isRemoved, isTrue);
     });
 
-    test('recheck after deleting a valued record uses the default goal', () {
+    test('recheck after deleting a valued record restores its logged value', () {
       data = _buildHabitSummaryData();
       final date = _date(5);
       final valued = HabitSummaryRecord(
@@ -177,8 +177,32 @@ void main() {
         data: data,
         dateList: [date],
       ).resolveSingle(date);
-      expect(rechecked.data.value, data.habitOkValue);
+      expect(rechecked.data.value, 7);
       expect(rechecked.data.uuid, valued.uuid);
+    });
+
+    test('recheck after deleting a partial value keeps it, not the goal', () {
+      data = _buildHabitSummaryData()..dailyGoal = 7;
+      final date = _date(6);
+      final partial = HabitSummaryRecord(
+        'record-partial',
+        date,
+        HabitRecordStatus.skip,
+        5,
+      );
+      data.addRecord(partial);
+      final deleted = AutoChangeRecordStatusAction(
+        data: data,
+        dateList: [date],
+      ).resolveSingle(date);
+      data.addRecord(deleted.data, replaced: true);
+      final restored = AutoChangeRecordStatusAction(
+        data: data,
+        dateList: [date],
+      ).resolveSingle(date);
+      expect(restored.data.value, 5);
+      expect(restored.data.status, HabitRecordStatus.done);
+      expect(restored.data.isDeleted, isFalse);
     });
 
     test('explicit record changes clear a deletion marker', () {

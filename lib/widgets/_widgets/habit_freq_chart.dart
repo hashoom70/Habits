@@ -24,6 +24,7 @@ import '../../l10n/localizations.dart';
 import '../../logging/helper.dart';
 import '../../models/habit_date.dart';
 import '../../models/habit_detail_chart.dart';
+import '../../utils/jalali_date.dart';
 
 const kHabitFreqChartBarWidth = 16.0;
 const kHabitFreqChartEachSize = 42.0;
@@ -195,16 +196,58 @@ class HabitFreqChart extends StatelessWidget {
   ) {
     List<Widget> children;
     final l10n = L10n.of(context);
+    final localeName = l10n?.localeName;
+    if (isJalaliEnabled(localeName)) {
+      final fa = isPersianLocale(localeName);
+      final j = toJalali(date);
+      final prevJ = toJalali(date.subtractDays(7));
+      String fmtNum(int n) => fa ? toPersianDigits(n) : '$n';
+      switch (combine) {
+        case HabitDetailFreqChartCombine.monthly:
+          children = [
+            Text(
+              persianMonthName(j.month, latinFallback: !fa),
+              style: bottomTipsTextStyle,
+            ),
+            if (j.month == 1 || value == 0)
+              Text(fmtNum(j.year), style: bottomTipsTextStyle),
+          ];
+          break;
+        case HabitDetailFreqChartCombine.yearly:
+          children = [
+            Text(fmtNum(j.year), style: bottomTipsTextStyle),
+          ];
+          break;
+        case HabitDetailFreqChartCombine.weekly:
+          children = [
+            Text(fmtNum(j.day), style: bottomTipsTextStyle),
+          ];
+          if (value == 0 || prevJ.year != j.year) {
+            children.add(Text(fmtNum(j.year), style: bottomTipsTextStyle));
+          } else if (prevJ.month != j.month) {
+            children.add(
+              Text(
+                persianMonthName(j.month, latinFallback: !fa),
+                style: bottomTipsTextStyle,
+              ),
+            );
+          }
+          break;
+      }
+      return Center(
+        child: Column(children: children.map((e) => Expanded(child: e)).toList()),
+      );
+    }
     switch (combine) {
       case HabitDetailFreqChartCombine.monthly:
         children = [
           Text(
-            DateFormat("MMM", l10n?.localeName).format(date),
+            DateFormat("MMM", localeName).format(date),
             style: bottomTipsTextStyle,
           ),
           if (date.month == 1 || value == 0)
             Text(
-              DateFormat('y', l10n?.localeName).format(date),
+              DateFormat('y', localeName).format(date),
               style: bottomTipsTextStyle,
             ),
         ];
@@ -212,7 +255,7 @@ class HabitFreqChart extends StatelessWidget {
       case HabitDetailFreqChartCombine.yearly:
         children = [
           Text(
-            DateFormat('yyyy', l10n?.localeName).format(date),
+            DateFormat('yyyy', localeName).format(date),
             style: bottomTipsTextStyle,
           ),
         ];
@@ -220,21 +263,21 @@ class HabitFreqChart extends StatelessWidget {
       case HabitDetailFreqChartCombine.weekly:
         children = [
           Text(
-            DateFormat('dd', l10n?.localeName).format(date),
+            DateFormat('dd', localeName).format(date),
             style: bottomTipsTextStyle,
           ),
         ];
         if (value == 0 || date.isFirstWeekOfYear) {
           children.add(
             Text(
-              DateFormat('y', l10n?.localeName).format(date),
+              DateFormat('y', localeName).format(date),
               style: bottomTipsTextStyle,
             ),
           );
         } else if (date.isFirstWeekOfMonth) {
           children.add(
             Text(
-              DateFormat('MMM', l10n?.localeName).format(date),
+              DateFormat('MMM', localeName).format(date),
               style: bottomTipsTextStyle,
             ),
           );

@@ -28,6 +28,26 @@ import '../../../utils/app_clock.dart';
 import '../../../widgets/widgets.dart';
 
 const kDefaultHabitSummaryListTileHeight = 64.0;
+
+/// Direction of a habit title from its first strong letter: Persian / Arabic
+/// titles are right-aligned (RTL), Latin titles left-aligned (LTR); mixed
+/// titles follow whichever script they start with.
+TextDirection _habitTitleDirection(String text, TextDirection fallback) {
+  for (final r in text.runes) {
+    if ((r >= 0x0590 && r <= 0x08FF) ||
+        (r >= 0xFB1D && r <= 0xFDFF) ||
+        (r >= 0xFE70 && r <= 0xFEFF)) {
+      return TextDirection.rtl;
+    }
+    if ((r >= 0x41 && r <= 0x5A) ||
+        (r >= 0x61 && r <= 0x7A) ||
+        (r >= 0x00C0 && r <= 0x024F)) {
+      return TextDirection.ltr;
+    }
+  }
+  return fallback;
+}
+
 const kMaxHabitSummaryListTileTextScale = 1.3;
 const int kHabitSummaryListTilMinShowDate = 1;
 
@@ -100,7 +120,7 @@ class _HabitSummaryListTile extends State<HabitSummaryListTile> {
 
   EdgeInsets get titlePadding => widget._titlePadding != null
       ? widget._titlePadding!
-      : const EdgeInsets.fromLTRB(8, 4, 4, 8);
+      : const EdgeInsets.fromLTRB(8, 2, 4, 2);
 
   double get height => widget._height != null
       ? widget._height!
@@ -143,13 +163,64 @@ class _HabitSummaryListTile extends State<HabitSummaryListTile> {
         child: AnimatedOpacity(
           duration: const Duration(milliseconds: 200),
           opacity: isExtended ? 0.2 : 1.0,
-          child: Text(
-            data.name,
-            style: textStyle,
-            overflow: TextOverflow.ellipsis,
-            maxLines: 2,
-            softWrap: false,
-            textScaler: getTextScaler(context),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final scaler = getTextScaler(context);
+              final dir = _habitTitleDirection(
+                data.name,
+                Directionality.of(context),
+              );
+              var style = textStyle;
+              var lines = 2;
+              if (constraints.hasBoundedWidth) {
+                // Pick the largest font (and the fewest lines) for which the
+                // whole name fits the width AND the height available in the
+                // tile, so the last line is never cut off.
+                final baseSize = textStyle.fontSize ?? 14.0;
+                final maxHeight = constraints.hasBoundedHeight
+                    ? constraints.maxHeight
+                    : double.infinity;
+                const candidates = <(double, int)>[
+                  (1.0, 2),
+                  (0.92, 2),
+                  (0.85, 3),
+                  (0.78, 3),
+                  (0.72, 3),
+                  (0.66, 4),
+                ];
+                for (final (factor, candidateLines) in candidates) {
+                  final candidate = textStyle.copyWith(
+                    fontSize: baseSize * factor,
+                  );
+                  final painter = TextPainter(
+                    text: TextSpan(text: data.name, style: candidate),
+                    textDirection: dir,
+                    textScaler: scaler,
+                    maxLines: candidateLines,
+                  )..layout(maxWidth: constraints.maxWidth);
+                  final fits =
+                      !painter.didExceedMaxLines &&
+                      painter.height <= maxHeight + 0.5;
+                  painter.dispose();
+                  style = candidate;
+                  lines = candidateLines;
+                  if (fits) break;
+                }
+              }
+              return SizedBox(
+                width: double.infinity,
+                child: Text(
+                  data.name,
+                  style: style,
+                  textDirection: dir,
+                  textAlign: TextAlign.start,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: lines,
+                  softWrap: true,
+                  textScaler: scaler,
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -181,6 +252,7 @@ class _HabitSummaryListTile extends State<HabitSummaryListTile> {
       habitDailyStatus: record != null
           ? record.status
           : HabitRecordStatus.unknown,
+      unit: data.dailyGoalUnit,
       onPressed: widget.onCellPressed != null
           ? (date, crt) =>
                 widget.onCellPressed!(data.uuid, record?.uuid, date, crt)
@@ -232,7 +304,7 @@ class _HabitSummaryListTile extends State<HabitSummaryListTile> {
 
     Widget? titlePartBuilder(bool isExtended) {
       return Align(
-        alignment: Alignment.centerLeft,
+        alignment: AlignmentDirectional.centerStart,
         child: Row(
           children: [
             _buildProgressCircle(

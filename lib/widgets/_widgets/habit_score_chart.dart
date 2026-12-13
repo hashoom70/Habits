@@ -26,6 +26,7 @@ import '../../l10n/localizations.dart';
 import '../../logging/helper.dart';
 import '../../models/habit_date.dart';
 import '../../models/habit_detail_chart.dart';
+import '../../utils/jalali_date.dart';
 import 'l10n_builder.dart';
 import 'scrollable_chart.dart';
 
@@ -116,37 +117,94 @@ class HabitScoreChart extends StatelessWidget {
     double value,
   ) {
     Widget buildFirstTitle({L10n? l10n}) {
+      final localeName = l10n?.localeName;
+      if (isJalaliEnabled(localeName)) {
+        final fa = isPersianLocale(localeName);
+        final j = toJalali(date);
+        String fmtNum(int n) => fa ? toPersianDigits(n) : '$n';
+        switch (combine) {
+          case HabitDetailScoreChartCombine.daily:
+          case HabitDetailScoreChartCombine.weekly:
+            return Text(fmtNum(j.day), style: bottomTipsTextStyle);
+          case HabitDetailScoreChartCombine.monthly:
+            return Text(
+              persianMonthName(j.month, latinFallback: !fa),
+              style: bottomTipsTextStyle,
+            );
+          case HabitDetailScoreChartCombine.yearly:
+            return Text(fmtNum(j.year), style: bottomTipsTextStyle);
+        }
+      }
       switch (combine) {
         case HabitDetailScoreChartCombine.daily:
         case HabitDetailScoreChartCombine.weekly:
           return Text(
-            DateFormat('dd', l10n?.localeName).format(date),
+            DateFormat('dd', localeName).format(date),
             style: bottomTipsTextStyle,
           );
         case HabitDetailScoreChartCombine.monthly:
           return Text(
-            DateFormat("MMM", l10n?.localeName).format(date),
+            DateFormat("MMM", localeName).format(date),
             style: bottomTipsTextStyle,
           );
         case HabitDetailScoreChartCombine.yearly:
           return Text(
-            DateFormat('yyyy', l10n?.localeName).format(date),
+            DateFormat('yyyy', localeName).format(date),
             style: bottomTipsTextStyle,
           );
       }
     }
 
     Widget buildSeconadTitle({L10n? l10n}) {
+      final localeName = l10n?.localeName;
+      if (isJalaliEnabled(localeName)) {
+        final fa = isPersianLocale(localeName);
+        final j = toJalali(date);
+        final prevJ = toJalali(date.subtractDays(7));
+        String fmtNum(int n) => fa ? toPersianDigits(n) : '$n';
+        switch (combine) {
+          case HabitDetailScoreChartCombine.daily:
+            if (value == 0 || (j.month == 1 && j.day == 1)) {
+              return Text(fmtNum(j.year), style: bottomTipsTextStyle);
+            } else if (j.day == 1) {
+              return Text(
+                persianMonthName(j.month, latinFallback: !fa),
+                style: bottomTipsTextStyle,
+              );
+            } else {
+              return const SizedBox();
+            }
+          case HabitDetailScoreChartCombine.weekly:
+            if (value == 0 || prevJ.year != j.year) {
+              return Text(fmtNum(j.year), style: bottomTipsTextStyle);
+            } else if (prevJ.month != j.month) {
+              return Text(
+                persianMonthName(j.month, latinFallback: !fa),
+                style: bottomTipsTextStyle,
+              );
+            } else {
+              return const SizedBox();
+            }
+          case HabitDetailScoreChartCombine.monthly:
+            if (value == 0 || j.month == 1) {
+              return Text(fmtNum(j.year), style: bottomTipsTextStyle);
+            } else {
+              return const SizedBox();
+            }
+          case HabitDetailScoreChartCombine.yearly:
+            return const SizedBox();
+        }
+      }
       switch (combine) {
         case HabitDetailScoreChartCombine.daily:
           if (value == 0 || (date.month == 1 && date.day == 1)) {
             return Text(
-              DateFormat('y', l10n?.localeName).format(date),
+              DateFormat('y', localeName).format(date),
               style: bottomTipsTextStyle,
             );
           } else if (date.day == 1) {
             return Text(
-              DateFormat('MMM', l10n?.localeName).format(date),
+              DateFormat('MMM', localeName).format(date),
               style: bottomTipsTextStyle,
             );
           } else {
@@ -155,12 +213,12 @@ class HabitScoreChart extends StatelessWidget {
         case HabitDetailScoreChartCombine.weekly:
           if (value == 0 || date.isFirstWeekOfYear) {
             return Text(
-              DateFormat('y', l10n?.localeName).format(date),
+              DateFormat('y', localeName).format(date),
               style: bottomTipsTextStyle,
             );
           } else if (date.isFirstWeekOfMonth) {
             return Text(
-              DateFormat('MMM', l10n?.localeName).format(date),
+              DateFormat('MMM', localeName).format(date),
               style: bottomTipsTextStyle,
             );
           } else {
@@ -169,7 +227,7 @@ class HabitScoreChart extends StatelessWidget {
         case HabitDetailScoreChartCombine.monthly:
           if (value == 0 || date.month == 1) {
             return Text(
-              DateFormat('y', l10n?.localeName).format(date),
+              DateFormat('y', localeName).format(date),
               style: bottomTipsTextStyle,
             );
           } else {

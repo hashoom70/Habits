@@ -772,7 +772,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.widget<AdaptiveListSection>(reminderSection).children,
-        hasLength(2),
+        hasLength(3),
       );
       final beforeReminder = reminder.reminder;
       await tester.tap(

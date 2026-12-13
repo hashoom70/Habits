@@ -16,6 +16,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../models/habit_date.dart';
+import '../../../utils/jalali_date.dart';
 
 class HabitEditStartDateTile extends StatelessWidget {
   static const fullDateFormat = "E, MMM d, y";
@@ -29,10 +30,18 @@ class HabitEditStartDateTile extends StatelessWidget {
     this.onPressed,
   });
 
-  DateFormat _getDateFormat(BuildContext context) => DateFormat(
-    fullDateFormat,
-    Localizations.localeOf(context).toLanguageTag(),
-  );
+  String _formatDate(BuildContext context) {
+    final localeTag = Localizations.localeOf(context).toLanguageTag();
+    if (isJalaliEnabled(localeTag)) {
+      final fa = isPersianLocale(localeTag);
+      return formatJalaliFullDate(
+        startDate,
+        persianDigits: fa,
+        latinFallback: !fa,
+      );
+    }
+    return DateFormat(fullDateFormat, localeTag).format(startDate);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +50,7 @@ class HabitEditStartDateTile extends StatelessWidget {
         Icons.schedule_outlined,
         color: Theme.of(context).colorScheme.outline,
       ),
-      title: Text(_getDateFormat(context).format(startDate)),
+      title: Text(_formatDate(context)),
       onTap: () => onPressed?.call(context, startDate),
     );
   }

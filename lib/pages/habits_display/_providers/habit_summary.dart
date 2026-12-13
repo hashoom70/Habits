@@ -246,6 +246,11 @@ class HabitSummaryViewModel extends ChangeNotifier
 
   List<HabitGroupData> groupList() => _groupCollection?.toList() ?? [];
 
+  List<HabitSummaryData> getActiveHabitsInGroup(GroupUUID? groupUUID) => _data
+      .values
+      .where((h) => h.isActived && h.groupId == groupUUID)
+      .toList();
+
   String? getGroupName(GroupUUID? uuid) =>
       _groupCollection?.getByUUID(uuid)?.name;
 
@@ -847,6 +852,7 @@ class HabitSummaryViewModel extends ChangeNotifier
     HabitUUID habitUUID,
     HabitRecordDate date,
     HabitDailyGoal newValue, {
+    String? reason,
     bool listen = true,
   }) async {
     final data = _data.getHabitByUUID(habitUUID);
@@ -856,6 +862,7 @@ class HabitSummaryViewModel extends ChangeNotifier
       preAction: ChangeMultiRecordStatusAction(
         data: data,
         goal: newValue,
+        reason: reason,
         dateList: [date],
       ),
       postActionBuilder: (results) =>

@@ -14,6 +14,7 @@
 
 import '../../../models/habit_date.dart';
 import '../../../models/habit_detail_chart.dart';
+import '../../../models/habit_stats_calendar.dart';
 import '../../../utils/habit_date.dart';
 
 typedef HabitDetailChartHelperDateFetcherCb<T> = HabitDate Function(
@@ -53,7 +54,12 @@ abstract class HabitDetailChartHelper<T> {
     assert(_buildDateHandlers.containsKey(chartCombine));
     final protoDate = getProtoDate(initDate, firstday, chartCombine);
     return _buildDateHandlers[chartCombine]!(
-      HabitDateRangeCalculator(date: protoDate, offset: offset, limit: limit),
+      HabitDateRangeCalculator(
+        date: protoDate,
+        offset: offset,
+        limit: limit,
+        calendar: StatsCalendar.current(),
+      ),
       isLast,
     );
   }
@@ -115,9 +121,9 @@ final class HabitDetailScoreChartHelper
   static final _fetchersMap =
       <HabitDetailScoreChartCombine, HabitDetailChartHelperDateFetcherCb>{
         HabitDetailScoreChartCombine.yearly: (date, firstday) =>
-            date.copyWith(month: 1, day: 1),
+            StatsCalendar.current().yearStartOf(date),
         HabitDetailScoreChartCombine.monthly: (date, firstday) =>
-            date.firstDayOfMonth,
+            StatsCalendar.current().monthStartOf(date),
         HabitDetailScoreChartCombine.weekly: (date, firstday) => date.subtract(
           Duration(days: date.weekDayWithStartDay(firstday) - 1),
         ),
@@ -138,12 +144,10 @@ final class HabitDetailScoreChartHelper
 
   static final _offsetsMap =
       <HabitDetailScoreChartCombine, HabitDetailChartHelperDataOffsetCb>{
-        HabitDetailScoreChartCombine.yearly: (date, reversed) => reversed
-            ? date.copyWith(year: date.year - 1)
-            : date.copyWith(year: date.year + 1),
-        HabitDetailScoreChartCombine.monthly: (date, reversed) => reversed
-            ? date.copyWith(month: date.month - 1)
-            : date.copyWith(month: date.month + 1),
+        HabitDetailScoreChartCombine.yearly: (date, reversed) =>
+            StatsCalendar.current().addYears(date, reversed ? -1 : 1),
+        HabitDetailScoreChartCombine.monthly: (date, reversed) =>
+            StatsCalendar.current().addMonths(date, reversed ? -1 : 1),
         HabitDetailScoreChartCombine.weekly: (date, reversed) =>
             reversed ? date.subtractDays(7) : date.addDays(7),
         HabitDetailScoreChartCombine.daily: (date, reversed) =>
@@ -170,9 +174,9 @@ final class HabitDetailFreqChartHelper
   static final _fetchersMap =
       <HabitDetailFreqChartCombine, HabitDetailChartHelperDateFetcherCb>{
         HabitDetailFreqChartCombine.yearly: (date, firstday) =>
-            date.copyWith(month: 1, day: 1),
+            StatsCalendar.current().yearStartOf(date),
         HabitDetailFreqChartCombine.monthly: (date, firstday) =>
-            date.firstDayOfMonth,
+            StatsCalendar.current().monthStartOf(date),
         HabitDetailFreqChartCombine.weekly: (date, firstday) => date.subtract(
           Duration(days: date.weekDayWithStartDay(firstday) - 1),
         ),
@@ -190,12 +194,10 @@ final class HabitDetailFreqChartHelper
 
   static final _offsetsMap =
       <HabitDetailFreqChartCombine, HabitDetailChartHelperDataOffsetCb>{
-        HabitDetailFreqChartCombine.yearly: (date, reversed) => reversed
-            ? date.copyWith(year: date.year - 1)
-            : date.copyWith(year: date.year + 1),
-        HabitDetailFreqChartCombine.monthly: (date, reversed) => reversed
-            ? date.copyWith(month: date.month - 1)
-            : date.copyWith(month: date.month + 1),
+        HabitDetailFreqChartCombine.yearly: (date, reversed) =>
+            StatsCalendar.current().addYears(date, reversed ? -1 : 1),
+        HabitDetailFreqChartCombine.monthly: (date, reversed) =>
+            StatsCalendar.current().addMonths(date, reversed ? -1 : 1),
         HabitDetailFreqChartCombine.weekly: (date, reversed) =>
             reversed ? date.subtractDays(7) : date.addDays(7),
       };

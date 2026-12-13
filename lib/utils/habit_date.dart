@@ -13,28 +13,39 @@
 // limitations under the License.
 
 import '../models/habit_date.dart';
+import '../models/habit_stats_calendar.dart';
 
 class HabitDateRangeCalculator {
   final HabitDate date;
   final int offset;
   final int limit;
 
+  /// Calendar used for month/year arithmetic. A Jalali calendar steps over real
+  /// Jalali months and years instead of Gregorian ones.
+  final StatsCalendar calendar;
+
   const HabitDateRangeCalculator({
     required this.date,
     required this.offset,
     required this.limit,
+    this.calendar = const StatsCalendar(false),
   });
 
-  HabitDate lastDateMonthly() =>
-      date.copyWith(month: date.month - offset * limit);
+  HabitDate lastDateMonthly() => calendar.jalali
+      ? calendar.addMonths(date, -offset * limit)
+      : date.copyWith(month: date.month - offset * limit);
 
-  HabitDate firstDateMonthly() =>
-      date.copyWith(month: date.month - (offset + 1) * limit + 1);
+  HabitDate firstDateMonthly() => calendar.jalali
+      ? calendar.addMonths(date, -(offset + 1) * limit + 1)
+      : date.copyWith(month: date.month - (offset + 1) * limit + 1);
 
-  HabitDate lastDateYearly() => date.copyWith(year: date.year - offset * limit);
+  HabitDate lastDateYearly() => calendar.jalali
+      ? calendar.addYears(date, -offset * limit)
+      : date.copyWith(year: date.year - offset * limit);
 
-  HabitDate firstDateYearly() =>
-      date.copyWith(year: date.year - (offset + 1) * limit + 1);
+  HabitDate firstDateYearly() => calendar.jalali
+      ? calendar.addYears(date, -(offset + 1) * limit + 1)
+      : date.copyWith(year: date.year - (offset + 1) * limit + 1);
 
   HabitDate lastDateWeekly() => date.subtractDays(offset * limit * 7);
 

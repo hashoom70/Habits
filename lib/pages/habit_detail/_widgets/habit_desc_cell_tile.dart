@@ -45,12 +45,16 @@ class HabitDescCellTile extends StatelessWidget {
           ),
         ),
         subtitle: Center(
-          child: Text(
-            subtitleText,
-            style: textTheme.titleLarge,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            maxLines: 1,
+          // Longer values (e.g. "21 days in 25 days") shrink instead of being
+          // cut off with an ellipsis.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              subtitleText,
+              style: textTheme.titleLarge,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+            ),
           ),
         ),
         contentPadding: EdgeInsets.zero,

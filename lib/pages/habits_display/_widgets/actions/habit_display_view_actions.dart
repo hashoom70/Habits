@@ -34,6 +34,18 @@ final class HabitDisplayViewStatisticsAction extends HabitDisplayViewAction {
   const HabitDisplayViewStatisticsAction();
 }
 
+final class HabitDisplayViewTableAction extends HabitDisplayViewAction {
+  const HabitDisplayViewTableAction();
+}
+
+final class HabitDisplayViewFontSizeAction extends HabitDisplayViewAction {
+  const HabitDisplayViewFontSizeAction();
+}
+
+final class HabitDisplayViewGroupingAction extends HabitDisplayViewAction {
+  const HabitDisplayViewGroupingAction();
+}
+
 final class HabitDisplayViewOptionAction extends HabitDisplayViewAction
     implements HabitDisplayOptionPayload {
   const HabitDisplayViewOptionAction(this.intent);
@@ -45,12 +57,19 @@ final class HabitDisplayViewOptionAction extends HabitDisplayViewAction
 final _selectId = ActionId('habits.view.select');
 final _openSettingsId = ActionId('habits.view.open-settings');
 final _statisticsId = ActionId('habits.view.statistics');
+final _tableId = ActionId('habits.view.table');
+final _fontSizeId = ActionId('habits.view.fontSize');
+final _groupingId = ActionId('habits.view.grouping');
 
 final class HabitDisplayViewAppBarConfig {
   const HabitDisplayViewAppBarConfig({
     this.onInfo,
     this.onOpenSettings,
     this.onSelect,
+    this.onOpenTable,
+    this.onOpenFontSize,
+    this.onToggleGrouping,
+    this.groupingEnabled = false,
     this.config = const HabitDisplayConfig(),
     this.callbacks = const HabitDisplayOptionsCallbacks(),
   });
@@ -58,6 +77,10 @@ final class HabitDisplayViewAppBarConfig {
   final VoidCallback? onInfo;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onSelect;
+  final VoidCallback? onOpenTable;
+  final VoidCallback? onOpenFontSize;
+  final VoidCallback? onToggleGrouping;
+  final bool groupingEnabled;
   final HabitDisplayConfig config;
   final HabitDisplayOptionsCallbacks callbacks;
 }
@@ -147,6 +170,9 @@ class HabitDisplayViewActions extends StatelessWidget {
         ?displayOptionActions.sortAction,
         ?displayOptionActions.filterAction,
         ?displayOptionActions.groupAction,
+        _buildTableAction(l10n),
+        _buildGroupingAction(l10n),
+        _buildFontSizeAction(l10n),
         _buildStatisticsAction(l10n),
         ?displayOptionActions.themeAction,
         ?settingsAction,
@@ -170,6 +196,9 @@ class HabitDisplayViewActions extends StatelessWidget {
         ?selectAction,
         ?displayOptionActions.sortAction,
         ?displayOptionActions.groupAction,
+        _buildTableAction(l10n),
+        _buildGroupingAction(l10n),
+        _buildFontSizeAction(l10n),
         _buildStatisticsAction(l10n),
         if (context.showsAppleAuxiliaryActionsInAppBar)
           ?displayOptionActions.themeAction,
@@ -221,6 +250,62 @@ class HabitDisplayViewActions extends StatelessWidget {
       ),
       payload: const HabitDisplayViewOpenSettingsAction(),
       isEnabled: config.onOpenSettings != null,
+    );
+  }
+
+  AdaptiveAction<HabitDisplayViewAction> _buildGroupingAction(L10n l10n) {
+    final fa = l10n.localeName.startsWith('fa');
+    final label = config.groupingEnabled
+        ? (fa ? 'نمایش تکی عادت‌ها' : 'Show habits individually')
+        : (fa ? 'نمایش گروهی عادت‌ها' : 'Show habits grouped');
+    return AdaptiveAction.action(
+      id: _groupingId,
+      metadata: ActionMetadata(
+        label: label,
+        tooltip: label,
+        iconKey: _groupingId.value,
+      ),
+      payload: const HabitDisplayViewGroupingAction(),
+      isEnabled: config.onToggleGrouping != null,
+      placementPolicy: ActionPlacementPolicy(
+        placement: ActionPlacement.overflowOnly,
+      ),
+    );
+  }
+
+  AdaptiveAction<HabitDisplayViewAction> _buildFontSizeAction(L10n l10n) {
+    final label = l10n.localeName.startsWith('fa') ? 'اندازه‌ی فونت' : 'Font size';
+    return AdaptiveAction.action(
+      id: _fontSizeId,
+      metadata: ActionMetadata(
+        label: label,
+        tooltip: label,
+        iconKey: _fontSizeId.value,
+      ),
+      payload: const HabitDisplayViewFontSizeAction(),
+      isEnabled: config.onOpenFontSize != null,
+      placementPolicy: ActionPlacementPolicy(
+        placement: ActionPlacement.overflowOnly,
+      ),
+    );
+  }
+
+  AdaptiveAction<HabitDisplayViewAction> _buildTableAction(L10n l10n) {
+    final label = l10n.localeName.startsWith('fa')
+        ? 'جدول عادت‌ها'
+        : 'Habit table';
+    return AdaptiveAction.action(
+      id: _tableId,
+      metadata: ActionMetadata(
+        label: label,
+        tooltip: label,
+        iconKey: _tableId.value,
+      ),
+      payload: const HabitDisplayViewTableAction(),
+      isEnabled: config.onOpenTable != null,
+      placementPolicy: ActionPlacementPolicy(
+        placement: ActionPlacement.overflowOnly,
+      ),
     );
   }
 
@@ -297,6 +382,12 @@ class HabitDisplayViewActions extends StatelessWidget {
         config.onOpenSettings?.call();
       case HabitDisplayViewStatisticsAction():
         config.onInfo?.call();
+      case HabitDisplayViewTableAction():
+        config.onOpenTable?.call();
+      case HabitDisplayViewFontSizeAction():
+        config.onOpenFontSize?.call();
+      case HabitDisplayViewGroupingAction():
+        config.onToggleGrouping?.call();
       case HabitDisplayViewOptionAction(:final intent):
         displayOptionActions.onInvoke(intent);
     }
@@ -313,6 +404,9 @@ class HabitDisplayViewActions extends StatelessWidget {
       HabitDisplayViewSelectAction() => const Icon(Icons.select_all),
       HabitDisplayViewOpenSettingsAction() => const AppSettingsIcon.material(),
       HabitDisplayViewStatisticsAction() => const Icon(Icons.bar_chart_rounded),
+      HabitDisplayViewTableAction() => const Icon(Icons.grid_on_rounded),
+      HabitDisplayViewFontSizeAction() => const Icon(Icons.text_fields_rounded),
+      HabitDisplayViewGroupingAction() => const Icon(Icons.folder_copy_outlined),
       null => const Icon(Icons.more_vert),
     };
   }
@@ -330,6 +424,9 @@ class HabitDisplayViewActions extends StatelessWidget {
       HabitDisplayViewStatisticsAction() => const Icon(
         CupertinoIcons.chart_bar,
       ),
+      HabitDisplayViewTableAction() => const Icon(CupertinoIcons.table),
+      HabitDisplayViewFontSizeAction() => const Icon(CupertinoIcons.textformat_size),
+      HabitDisplayViewGroupingAction() => const Icon(CupertinoIcons.folder),
       null => const Icon(CupertinoIcons.ellipsis),
     };
   }
@@ -349,6 +446,9 @@ class HabitDisplayViewActions extends StatelessWidget {
       ),
       HabitDisplayViewSelectAction() ||
       HabitDisplayViewStatisticsAction() ||
+      HabitDisplayViewTableAction() ||
+      HabitDisplayViewFontSizeAction() ||
+      HabitDisplayViewGroupingAction() ||
       HabitDisplayViewOptionAction() ||
       null => child,
     };
@@ -367,6 +467,9 @@ class HabitDisplayViewActions extends StatelessWidget {
     ),
     HabitDisplayViewSelectAction() ||
     HabitDisplayViewStatisticsAction() ||
+    HabitDisplayViewTableAction() ||
+    HabitDisplayViewFontSizeAction() ||
+    HabitDisplayViewGroupingAction() ||
     HabitDisplayViewOptionAction() ||
     null => defaultBuilder(context, action, onPressed),
   };
@@ -378,6 +481,9 @@ class HabitDisplayViewActions extends StatelessWidget {
     HabitDisplayViewSelectAction() => CupertinoActionPresentation.extended,
     HabitDisplayViewOpenSettingsAction() ||
     HabitDisplayViewStatisticsAction() ||
+    HabitDisplayViewTableAction() ||
+    HabitDisplayViewFontSizeAction() ||
+    HabitDisplayViewGroupingAction() ||
     HabitDisplayViewOptionAction() ||
     null => CupertinoActionPresentation.iconOnly,
   };

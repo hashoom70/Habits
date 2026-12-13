@@ -28,6 +28,7 @@ import '../../../models/habit_form.dart';
 import '../../../models/habit_repo_actions.dart';
 import '../../../providers/app_ui/app_custom_date_format.dart';
 import '../../../theme/color.dart';
+import '../../../utils/jalali_date.dart';
 import '../../../widgets/widgets.dart';
 import '../../common/widgets.dart';
 import '../_providers/habit_detail.dart';
@@ -75,6 +76,7 @@ class _HabitEditReplacementRecordCalendarDialog
   late HabitDetailViewModel _vm;
 
   late final ScrollController _heatmapScrollController;
+  late final ScrollController _jalaliHeaderController;
   bool _showDailyGoalValue = false;
 
   double get cellSize => widget.cellSize ?? 36.0;
@@ -84,6 +86,30 @@ class _HabitEditReplacementRecordCalendarDialog
     super.initState();
     _vm = context.read<HabitDetailViewModel>();
     _heatmapScrollController = ScrollController();
+    _jalaliHeaderController = ScrollController();
+    _heatmapScrollController.addListener(_syncJalaliHeader);
+  }
+
+  void _syncJalaliHeader() {
+    if (_heatmapScrollController.hasClients &&
+        _jalaliHeaderController.hasClients &&
+        _heatmapScrollController.position.pixels !=
+            _jalaliHeaderController.position.pixels) {
+      _jalaliHeaderController.jumpTo(
+        _heatmapScrollController.position.pixels.clamp(
+          _jalaliHeaderController.position.minScrollExtent,
+          _jalaliHeaderController.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _heatmapScrollController.removeListener(_syncJalaliHeader);
+    _heatmapScrollController.dispose();
+    _jalaliHeaderController.dispose();
+    super.dispose();
   }
 
   @override
@@ -165,6 +191,8 @@ class _HabitEditReplacementRecordCalendarDialog
     if (!(mounted && _vm.mounted)) return;
     if (_vm.habitDetailData == null) return;
     final record = _vm.getHabitRecordData(date);
+    final initReason = await _vm.loadRecordReason(date) ?? '';
+    if (!mounted) return;
     final num orgNum = record?.value ?? -1;
     final form = (record != null && record.status == HabitRecordStatus.done)
         ? HabitDailyRecordForm.getImp(
@@ -179,6 +207,8 @@ class _HabitEditReplacementRecordCalendarDialog
             targetValue: _vm.habitDailyGoal!,
             extraTargetValue: _vm.habitDailyGoalExtra,
           );
+    var skipApplied = false;
+    var savedNote = initReason;
     final result = await showHabitRecordCustomNumberPickerDialog(
       context: context,
       recordForm: form,
@@ -186,15 +216,37 @@ class _HabitEditReplacementRecordCalendarDialog
       recordDate: date,
       targetExtraValue: _vm.habitDailyGoalExtra,
       color: _vm.habitColor,
+      initialNote: initReason,
+      onSkip: (note) async {
+        skipApplied = true;
+        final res = await _vm.changeRecordReason(date, note);
+        if (mounted && res != null) {
+          _onRecordChangeConfirmed(res, reason: note);
+        }
+      },
+      onNoteSaved: (note) {
+        savedNote = note;
+      },
       onDelete: record != null ? () => _deleteRecord(date) : null,
     );
 
-    if (result == null || result == orgNum) return;
+    if (skipApplied) return;
+    final noteChanged = savedNote != initReason;
+    if (result == null || (result == orgNum && !noteChanged)) return;
     if (!(mounted && _vm.mounted)) return;
-    _vm.changeRecordValue(date, result).then((record) {
-      if (!mounted || record == null) return;
-      _onRecordChangeConfirmed(record);
-    });
+    _vm
+        .changeRecordValue(
+          date,
+          result,
+          reason: noteChanged ? savedNote : null,
+        )
+        .then((record) {
+          if (!mounted || record == null) return;
+          _onRecordChangeConfirmed(
+            record,
+            reason: noteChanged ? savedNote : null,
+          );
+        });
   }
 
   @override
@@ -204,6 +256,12 @@ class _HabitEditReplacementRecordCalendarDialog
     final colorData = themeData.extension<CustomColors>();
 
     final configvm = context.read<AppCustomDateYmdHmsConfigViewModel>();
+    final localeTag = Localizations.localeOf(context).toLanguageTag();
+    final useJalali = isJalaliEnabled(localeTag);
+    final fa = isPersianLocale(localeTag);
+    final weekLabelCellSize = Size(fa ? 64.0 : 40.0, cellSize);
+    final firstDayBorderColor = themeData.colorScheme.tertiary;
+    final endedDate = HabitDate.now();
 
     final valueColor =
         (widget.defaultColor != null
@@ -218,27 +276,36 @@ class _HabitEditReplacementRecordCalendarDialog
       firstDay: widget.firstday,
       controller: _heatmapScrollController,
       startDate: _vm.habitStartDate,
-      endedDate: HabitDate.now(),
+      endedDate: endedDate,
       withUTC: true,
-      weekLabelFormatter: (date, locale) =>
-          DateFormat('ccc', locale.toString()).format(date),
-      monthLabelFormatter: (date, locale, {required showYear}) => configvm
-          .config
-          .getYMFormatterForHeatmapCal(locale.toString())
-          .format(date),
+      weekLabelFormatter: (date, locale) {
+        final tag = locale.toString();
+        if (isJalaliEnabled(tag) && isPersianLocale(tag)) {
+          return persianWeekdayFull(date);
+        }
+        return DateFormat('ccc', tag).format(date);
+      },
+      monthLabelFormatter: (date, locale, {required showYear}) =>
+          formatCustomHeatmapYm(
+            configvm.config,
+            date,
+            locale.toString(),
+            showYear,
+          ),
       colorMap: buildHeatmapColorMap(context),
       valueColorMap: buildHeatmapValueColorMap(context),
       selectedMap: _vm.heatmapDateToColorMap,
       cellSize: Size.square(cellSize),
       cellSpaceBetween: 4.0,
-      weekLabalCellSize: Size(40.0, cellSize),
+      weekLabalCellSize: weekLabelCellSize,
+      weekLabelSpaceBetweenHeatmap: 4.0,
       style: HeatmapCalendarStyle.defaults(
         cellRadius: const BorderRadius.all(Radius.circular(8.0)),
         cellValueColor: valueColor,
       ),
-      layoutParameters: const HeatmapLayoutParameters.defaults(
+      layoutParameters: HeatmapLayoutParameters.defaults(
         weekLabelPosition: CalendarWeekLabelPosition.right,
-        monthLabelPosition: CalendarMonthLabelPosition.bottom,
+        monthLabelPosition: useJalali ? null : CalendarMonthLabelPosition.bottom,
       ),
       switchParameters: const HeatmapSwitchParameters.defaults(
         showCellText: true,
@@ -249,6 +316,7 @@ class _HabitEditReplacementRecordCalendarDialog
       ),
       weekLabelValueBuilder: (context, protoDate, defaultText) {
         return FittedBox(
+          fit: BoxFit.scaleDown,
           child: Text(
             defaultText,
             style: TextStyle(color: themeData.colorScheme.outlineVariant),
@@ -269,8 +337,18 @@ class _HabitEditReplacementRecordCalendarDialog
               vm.getHabitHeatmapCellStatus(HabitDate.dateTime(date)),
           shouldRebuild: (previous, next) => previous != next,
           builder: (context, status, _) {
-            return Tooltip(
-              message: DateFormat('yyyy-MM-dd').format(date),
+            final tag = Localizations.localeOf(context).toLanguageTag();
+            final jalali = isJalaliEnabled(tag);
+            final isFa = isPersianLocale(tag);
+            final isFirstOfJalaliMonth = jalali && toJalali(date).day == 1;
+            final cellWidget = Tooltip(
+              message: jalali
+                  ? formatJalaliDate(
+                      date,
+                      persianDigits: isFa,
+                      latinFallback: !isFa,
+                    )
+                  : DateFormat('yyyy-MM-dd').format(date),
               waitDuration: const Duration(seconds: 1),
               child: childBuilder(
                 context,
@@ -297,10 +375,21 @@ class _HabitEditReplacementRecordCalendarDialog
                         break;
                     }
                   } else {
+                    final dayNum = jalali ? toJalali(date).day : null;
                     valueWidget = FittedBox(
                       key: const ValueKey<int>(2),
                       fit: BoxFit.scaleDown,
-                      child: Text(DateFormat('dd').format(date)),
+                      child: Text(
+                        jalali
+                            ? (isFa ? toPersianDigits(dayNum!) : '$dayNum')
+                            : DateFormat('dd').format(date),
+                        style: isFirstOfJalaliMonth
+                            ? TextStyle(
+                                color: firstDayBorderColor,
+                                fontWeight: FontWeight.w900,
+                              )
+                            : null,
+                      ),
                     );
                   }
                   return AnimatedSwitcher(
@@ -309,6 +398,15 @@ class _HabitEditReplacementRecordCalendarDialog
                   );
                 },
               ),
+            );
+            if (!isFirstOfJalaliMonth) return cellWidget;
+            return DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.all(Radius.circular(8.0)),
+                border: Border.all(color: firstDayBorderColor, width: 2.6),
+              ),
+              child: cellWidget,
             );
           },
         );
@@ -371,11 +469,26 @@ class _HabitEditReplacementRecordCalendarDialog
 
     return AlertDialog(
       scrollable: true,
-      // insetPadding:
-      //     const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (useJalali)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4.0),
+              child: JalaliHeatmapMonthHeader(
+                startDate: _vm.habitStartDate,
+                endedDate: endedDate,
+                firstDay: widget.firstday,
+                cellSize: Size.square(cellSize),
+                cellSpaceBetween: 4.0,
+                weekLabelCellSize: weekLabelCellSize,
+                weekLabelSpaceBetweenHeatmap: 4.0,
+                weekLabelLocation: CalendarWeekLabelPosition.right,
+                scrollController: _jalaliHeaderController,
+                persianDigits: fa,
+                latinFallback: !fa,
+              ),
+            ),
           heatmap,
           Padding(
             padding: const EdgeInsets.only(top: 12.0),

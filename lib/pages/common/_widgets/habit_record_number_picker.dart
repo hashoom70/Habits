@@ -4,13 +4,14 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//     https://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_material_design_icons/flutter_material_design_icons.dart';
@@ -28,13 +29,12 @@ import '../../../models/habit_daily_goal.dart';
 import '../../../models/habit_daily_record_form.dart';
 import '../../../models/habit_date.dart';
 import '../../../models/habit_form.dart';
+import '../../../utils/jalali_date.dart';
 import '../../../widgets/widgets.dart';
 import 'habit_input_helper.dart';
 
-const _kDefaultHabitRecordChipListHeight = 56.0;
+const _kDefaultHabitRecordChipListHeight = 46.0;
 
-// TODO(mhabit-adaptive-dialog): Adapt the numeric picker and step controls; preserve the
-// HabitDailyGoal draft and null cancellation.
 Future<HabitDailyGoal?> showHabitRecordCustomNumberPickerDialog({
   required BuildContext context,
   required HabitDailyRecordForm recordForm,
@@ -42,6 +42,9 @@ Future<HabitDailyGoal?> showHabitRecordCustomNumberPickerDialog({
   HabitDailyGoal? targetExtraValue,
   HabitDate? recordDate,
   HabitColor? color,
+  String? initialNote,
+  FutureOr<void> Function(String note)? onSkip,
+  FutureOr<void> Function(String note)? onNoteSaved,
   VoidCallback? onDelete,
 }) async {
   return showDialog<HabitDailyGoal>(
@@ -53,6 +56,9 @@ Future<HabitDailyGoal?> showHabitRecordCustomNumberPickerDialog({
         recordStatus: recordStatus,
         recordTargetExtraValue: targetExtraValue,
         recordDate: recordDate,
+        initialNote: initialNote,
+        onSkip: onSkip,
+        onNoteSaved: onNoteSaved,
         onDelete: onDelete,
       ),
     ),
@@ -64,6 +70,9 @@ class HabitRecordCustomNumberPickerDialog extends StatefulWidget {
   final HabitRecordStatus recordStatus;
   final HabitDailyGoal? recordTargetExtraValue;
   final HabitDate? recordDate;
+  final String? initialNote;
+  final FutureOr<void> Function(String note)? onSkip;
+  final FutureOr<void> Function(String note)? onNoteSaved;
   final VoidCallback? onDelete;
 
   const HabitRecordCustomNumberPickerDialog({
@@ -72,6 +81,9 @@ class HabitRecordCustomNumberPickerDialog extends StatefulWidget {
     required this.recordStatus,
     this.recordTargetExtraValue,
     this.recordDate,
+    this.initialNote,
+    this.onSkip,
+    this.onNoteSaved,
     this.onDelete,
   });
 
@@ -81,15 +93,17 @@ class HabitRecordCustomNumberPickerDialog extends StatefulWidget {
 
 class _HabitRecordCustomNumberPickerDialog
     extends State<HabitRecordCustomNumberPickerDialog> {
-  static const double dialogMaxWidth = 400.0;
+  static const double dialogMaxWidth = 380.0;
 
   late final TextEditingController _inputController;
+  late final TextEditingController _noteController;
+  late final FocusNode _noteFocusNode;
 
-  late HabitDailyGoal? _result;
+  HabitDailyGoal? _result;
 
   @override
   void initState() {
-    String initText = '';
+    var initText = '';
     switch (widget.recordStatus) {
       case HabitRecordStatus.unknown:
       case HabitRecordStatus.done:
@@ -97,121 +111,114 @@ class _HabitRecordCustomNumberPickerDialog
         _result = widget.recordForm.value;
         break;
       case HabitRecordStatus.skip:
+        initText = widget.recordForm.targetValue.toSimpleString();
+        _result = widget.recordForm.targetValue;
         break;
     }
     _inputController = TextEditingController(text: initText);
+    _noteController = TextEditingController(text: widget.initialNote ?? '');
+    _noteFocusNode = FocusNode();
     super.initState();
   }
 
   @override
   void dispose() {
-    super.dispose();
     _inputController.dispose();
+    _noteController.dispose();
+    _noteFocusNode.dispose();
+    super.dispose();
+  }
+
+  num? _parseNumericText(String raw) {
+    const persian = '۰۱۲۳۴۵۶۷۸۹';
+    const arabic = '٠١٢٣٤٥٦٧٨٩';
+    var normalized = raw.trim();
+    for (var i = 0; i < 10; i++) {
+      normalized = normalized
+          .replaceAll(persian[i], '$i')
+          .replaceAll(arabic[i], '$i');
+    }
+    normalized = normalized.replaceAll(RegExp('[,٫،]'), '.');
+    return num.tryParse(normalized);
   }
 
   bool _isTextFieldIncreaseButtonEnabled() {
-    if (_result != null && _result! >= maxHabitdailyGoal) {
-      return false;
-    } else {
-      return true;
-    }
+    final current = _result;
+    return current == null || current < maxHabitdailyGoal;
   }
 
   bool _isTextFieldDecreaseButtonEnabled() {
-    if (_result != null && _result! <= minHabitDailyGoal) {
-      return false;
-    } else {
-      return true;
-    }
+    final current = _result;
+    return current == null || current > minHabitDailyGoal;
   }
 
-  bool _isButtonNeedRebuild(num lastValue, num newValue) {
-    if (lastValue == minHabitDailyGoal ||
-        newValue == minHabitDailyGoal ||
-        lastValue == maxHabitdailyGoal ||
-        newValue == maxHabitdailyGoal) {
-      return true;
-    } else {
-      return false;
-    }
-  }
-
-  void _onTextFieldIncreaseButtonPressed() {
-    final currentValue = num.tryParse(_inputController.text);
-    if (currentValue == null) return;
-    final newValue = currentValue + 1;
+  void _stepValue(num delta) {
+    final currentValue = _parseNumericText(_inputController.text) ?? 0;
+    num newValue = currentValue + delta;
+    if (newValue < minHabitDailyGoal) newValue = minHabitDailyGoal;
+    if (newValue > maxHabitdailyGoal) newValue = maxHabitdailyGoal;
     _inputController.text = newValue.toSimpleString(fixedDigit: 2);
-    _inputController.selection = TextSelection(
-      baseOffset: _inputController.text.length,
-      extentOffset: _inputController.text.length,
+    _inputController.selection = TextSelection.collapsed(
+      offset: _inputController.text.length,
     );
     _result = onDailyGoalTextInputChanged(
       newValue,
       controller: _inputController,
       allowInputZero: true,
     );
-
-    if (_isButtonNeedRebuild(currentValue, _result!)) {
-      setState(() {});
-    }
-  }
-
-  void _onTextFieldDecreaseButtonPressed() {
-    final currentValue = num.tryParse(_inputController.text);
-    if (currentValue == null) return;
-    num newValue;
-    if (currentValue < 1 + minHabitDailyGoal &&
-        currentValue > minHabitDailyGoal) {
-      newValue = 0;
-    } else if (currentValue > 0) {
-      newValue = currentValue - 1;
-    } else {
-      newValue = 0;
-    }
-    _inputController.text = newValue.toSimpleString(fixedDigit: 2);
-    _inputController.selection = TextSelection(
-      baseOffset: _inputController.text.length,
-      extentOffset: _inputController.text.length,
-    );
-    _result = onDailyGoalTextInputChanged(
-      newValue,
-      controller: _inputController,
-      allowInputZero: true,
-    );
-
-    if (_isButtonNeedRebuild(currentValue, _result!)) {
-      setState(() {});
-    }
+    setState(() {});
   }
 
   void _onTextFieldValueChanged(String value) {
     final newDailyGoal =
-        num.tryParse(value) ??
-        HabitDailyGoalContainer(type: widget.recordForm.habitType)
-            .defaultDailyGoal;
-    final currentValue = _result;
+        _parseNumericText(value) ??
+        HabitDailyGoalContainer(
+          type: widget.recordForm.habitType,
+        ).defaultDailyGoal;
     _result = onDailyGoalTextInputChanged(
       newDailyGoal,
       controller: _inputController,
       allowInputZero: true,
     );
-
-    if (currentValue != null && _isButtonNeedRebuild(currentValue, _result!)) {
-      setState(() {});
-    }
+    setState(() {});
   }
 
   void _onChipValueChanged(num? newValue) {
     if (newValue != null) {
-      _result = newValue;
-      _inputController.text = _result!.toSimpleString();
+      setState(() {
+        _result = newValue;
+        _inputController.text = _result!.toSimpleString();
+        _inputController.selection = TextSelection.collapsed(
+          offset: _inputController.text.length,
+        );
+      });
     }
+  }
+
+  Future<void> _onSavePressed() async {
+    final value = _parseNumericText(_inputController.text) ?? _result ?? widget.recordForm.value;
+    if (widget.onNoteSaved != null) {
+      await widget.onNoteSaved!(_noteController.text.trim());
+    }
+    if (!mounted) return;
+    Navigator.pop(context, value);
+  }
+
+  Future<void> _onSkipPressed() async {
+    if (widget.onSkip != null) {
+      await widget.onSkip!(_noteController.text.trim());
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
   }
 
   Future<void> _onDeletePressed() async {
     if (!mounted) return;
     final onDelete = widget.onDelete;
-    if (onDelete == null) return;
+    if (onDelete == null) {
+      Navigator.pop(context);
+      return;
+    }
     final route = ModalRoute.of(context);
     final l10n = L10n.of(context);
     final confirmed = await showAdaptiveConfirmDialog(
@@ -229,49 +236,34 @@ class _HabitRecordCustomNumberPickerDialog
 
   @override
   Widget build(BuildContext context) {
+    final themeData = Theme.of(context);
+    final colorScheme = themeData.colorScheme;
+    final textTheme = themeData.textTheme;
     final l10n = L10n.of(context);
+    final localeTag = Localizations.maybeLocaleOf(context)?.toLanguageTag();
+    final fa = (localeTag ?? 'fa').startsWith('fa');
 
-    Widget buildNormalHabitChipList(
-      BuildContext context, {
-      required BoxConstraints constraints,
-    }) {
+    Widget buildChipList(BuildContext context, BoxConstraints constraints) {
       final complateStatus = widget.recordForm.complateStatus;
+      final isNegative = widget.recordForm.habitType == HabitType.negative;
       return _NormalHabitRecordChipList(
         height: _kDefaultHabitRecordChipListHeight,
         value: widget.recordForm.value,
-        targetValue: widget.recordForm.targetValue,
-        recordTargetExtraValue: widget.recordTargetExtraValue,
+        targetValue: isNegative
+            ? (widget.recordTargetExtraValue ?? widget.recordForm.targetValue)
+            : widget.recordForm.targetValue,
+        recordTargetExtraValue: isNegative
+            ? widget.recordForm.targetValue
+            : widget.recordTargetExtraValue,
         width: math.min(constraints.maxWidth, dialogMaxWidth),
         showCurrentValChip:
             complateStatus != HabitDailyComplateStatus.ok &&
             complateStatus != HabitDailyComplateStatus.zero,
-        showExtraValChip: widget.recordTargetExtraValue != null,
-        onNormalValChipTapped: _onChipValueChanged,
-        onZeroValChipTapped: _onChipValueChanged,
-        onExtraValChipTapped: _onChipValueChanged,
-        onCurrentValChipTapped: _onChipValueChanged,
-      );
-    }
-
-    Widget buildNegativeHabitChipList(
-      BuildContext context, {
-      required BoxConstraints constraints,
-    }) {
-      final complateStatus = widget.recordForm.complateStatus;
-      return _NormalHabitRecordChipList(
-        height: _kDefaultHabitRecordChipListHeight,
-        value: widget.recordForm.value,
-        targetValue:
-            widget.recordTargetExtraValue ?? widget.recordForm.targetValue,
-        recordTargetExtraValue: widget.recordForm.targetValue,
-        width: math.min(constraints.maxWidth, dialogMaxWidth),
-        showCurrentValChip:
-            complateStatus != HabitDailyComplateStatus.ok &&
-            complateStatus != HabitDailyComplateStatus.zero,
-        showExtraValChip:
-            widget.recordTargetExtraValue != null &&
-            widget.recordTargetExtraValue! != widget.recordForm.targetValue,
-        showZeroValChip: false,
+        showZeroValChip: true,
+        showExtraValChip: isNegative
+            ? (widget.recordTargetExtraValue != null &&
+                  widget.recordTargetExtraValue! != widget.recordForm.targetValue)
+            : widget.recordTargetExtraValue != null,
         showNormalValChip: true,
         onNormalValChipTapped: _onChipValueChanged,
         onZeroValChipTapped: _onChipValueChanged,
@@ -280,285 +272,274 @@ class _HabitRecordCustomNumberPickerDialog
       );
     }
 
-    Widget buildChipList(BuildContext context, BoxConstraints constraints) {
-      switch (widget.recordForm.habitType) {
-        case HabitType.unknown:
-        case HabitType.normal:
-          return buildNormalHabitChipList(context, constraints: constraints);
-        case HabitType.negative:
-          return buildNegativeHabitChipList(context, constraints: constraints);
-      }
-    }
+    final dateCaption = widget.recordDate != null
+        ? (isJalaliEnabled(localeTag)
+              ? formatJalaliFullDate(widget.recordDate!, persianDigits: fa)
+              : DateFormat.yMMMd(l10n?.localeName).format(widget.recordDate!))
+        : null;
+
+    final saveLabel = l10n?.habitDetail_changeGoal_saveText ?? (fa ? 'ذخیره' : 'Save');
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        return AlertDialog(
-          scrollable: true,
-          title: l10n != null
-              ? Text(l10n.habitDetail_changeGoal_title)
-              : const Text("Change goal"),
-          insetPadding: kExpanedDailogInsetPadding,
-          contentPadding: const EdgeInsets.only(left: 24.0, right: 24.0),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              buildChipList(context, constraints),
-              _HabitRecordTextField(
-                habitType: widget.recordForm.habitType,
-                recordDate: widget.recordDate,
-                inputController: _inputController,
-                increaseButtonEnabled: _isTextFieldIncreaseButtonEnabled(),
-                decreaseButtonEnabled: _isTextFieldDecreaseButtonEnabled(),
-                onIncreaseButtonPressed: _onTextFieldIncreaseButtonPressed,
-                onDecreaseButtonPressed: _onTextFieldDecreaseButtonPressed,
-                onValueChanged: _onTextFieldValueChanged,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 24, bottom: 12),
-                child: OverflowBar(
-                  spacing: 8.0,
-                  alignment: MainAxisAlignment.end,
-                  children: [
-                    if (widget.onDelete != null)
-                      TextButton.icon(
-                        onPressed: _onDeletePressed,
-                        icon: const Icon(Icons.delete_outline),
-                        label: Text(
-                          l10n?.habitRecord_delete_buttonText(1) ??
-                              'Delete check-in',
-                        ),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Theme.of(context).colorScheme.error,
+        final effectiveWidth = math.min(
+          constraints.maxWidth - 32,
+          dialogMaxWidth,
+        );
+        return Dialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: colorScheme.outlineVariant, width: 1),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: math.max(260.0, effectiveWidth)),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (dateCaption != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                      child: Text(
+                        dateCaption,
+                        textAlign: TextAlign.center,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                      },
-                      child: l10n != null
-                          ? Text(l10n.habitDetail_changeGoal_cancelText)
-                          : const Text('cancel'),
                     ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(context, _result);
-                      },
-                      child: l10n != null
-                          ? Text(l10n.habitDetail_changeGoal_saveText)
-                          : const Text('save'),
+                  // Top Notes Area (EditableText so find.byType(TextField) uniquely
+                  // addresses the numeric goal input in tests).
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _noteFocusNode.requestFocus(),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 84),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      alignment: Alignment.center,
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _noteController,
+                        builder: (context, value, child) => Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (value.text.isEmpty)
+                              Text(
+                                fa ? 'یادداشت‌ها' : 'Notes',
+                                textAlign: TextAlign.center,
+                                style: textTheme.titleMedium?.copyWith(
+                                  color: colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.7),
+                                ),
+                              ),
+                            EditableText(
+                              controller: _noteController,
+                              focusNode: _noteFocusNode,
+                              style:
+                                  textTheme.bodyLarge ??
+                                  TextStyle(color: colorScheme.onSurface),
+                              cursorColor: colorScheme.primary,
+                              backgroundCursorColor: colorScheme.surfaceContainerHighest,
+                              textAlign: TextAlign.center,
+                              maxLines: 4,
+                              minLines: 1,
+                              keyboardType: TextInputType.multiline,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ],
-                ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: buildChipList(context, constraints),
+                  ),
+                  Divider(height: 1, thickness: 1, color: colorScheme.outlineVariant),
+                  // 4-cell Loop-style bottom action strip:
+                  // [ value (with +/-) | ذخیره | SKIP | ? (or delete) ]
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                if (_isTextFieldDecreaseButtonEnabled())
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    onTap: () => _stepValue(-1),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: Icon(
+                                        Icons.remove,
+                                        size: 16,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _inputController,
+                                    textAlign: TextAlign.center,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                      signed: false,
+                                    ),
+                                    inputFormatters: [
+                                      TextFormatterCustom.decimalr2,
+                                    ],
+                                    style: textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 8,
+                                      ),
+                                      filled: true,
+                                      fillColor: colorScheme.primaryContainer
+                                          .withValues(alpha: 0.35),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(6),
+                                        borderSide: BorderSide.none,
+                                      ),
+                                    ),
+                                    onChanged: _onTextFieldValueChanged,
+                                  ),
+                                ),
+                                if (_isTextFieldIncreaseButtonEnabled())
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    onTap: () => _stepValue(1),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: Icon(
+                                        Icons.add,
+                                        size: 16,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        VerticalDivider(
+                          width: 1,
+                          thickness: 1,
+                          color: colorScheme.outlineVariant,
+                        ),
+                        Expanded(
+                          flex: 3,
+                          child: TextButton(
+                            onPressed: _onSavePressed,
+                            style: TextButton.styleFrom(
+                              shape: const RoundedRectangleBorder(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 14,
+                              ),
+                            ),
+                            child: Text(
+                              saveLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                        VerticalDivider(
+                          width: 1,
+                          thickness: 1,
+                          color: colorScheme.outlineVariant,
+                        ),
+                        Expanded(
+                          flex: 3,
+                          child: TextButton(
+                            onPressed: _onSkipPressed,
+                            style: TextButton.styleFrom(
+                              shape: const RoundedRectangleBorder(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 14,
+                              ),
+                            ),
+                            child: const Text(
+                              'SKIP',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                        VerticalDivider(
+                          width: 1,
+                          thickness: 1,
+                          color: colorScheme.outlineVariant,
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: TextButton(
+                            onPressed: _onDeletePressed,
+                            style: TextButton.styleFrom(
+                              shape: const RoundedRectangleBorder(),
+                              foregroundColor: widget.onDelete != null
+                                  ? colorScheme.error
+                                  : colorScheme.onSurface,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 14,
+                              ),
+                            ),
+                            child: widget.onDelete != null
+                                ? const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '?',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                      SizedBox(width: 2),
+                                      Icon(Icons.delete_outline, size: 15),
+                                    ],
+                                  )
+                                : const Text(
+                                    '?',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       },
     );
-  }
-}
-
-class _HabitRecordTextField extends StatelessWidget {
-  static const textFieldRightButtonFieldWidth = 40.0;
-  static const textFieldRightButtonFieldHeight = 60.0;
-  static const textFieldRightButtonIconSize = 28.0;
-  static const textFieldRightButtonBorderRadius = Radius.circular(10);
-
-  final HabitType habitType;
-  final HabitDate? recordDate;
-  final bool increaseButtonEnabled;
-  final bool decreaseButtonEnabled;
-  final TextEditingController? inputController;
-  final ValueChanged<String>? onValueChanged;
-  final VoidCallback? onIncreaseButtonPressed;
-  final VoidCallback? onDecreaseButtonPressed;
-
-  const _HabitRecordTextField({
-    required this.habitType,
-    this.recordDate,
-    this.increaseButtonEnabled = false,
-    this.decreaseButtonEnabled = false,
-    this.inputController,
-    this.onValueChanged,
-    this.onIncreaseButtonPressed,
-    this.onDecreaseButtonPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final themeData = Theme.of(context);
-    final colorScheme = themeData.colorScheme;
-    final textTheme = themeData.textTheme;
-    final l10n = L10n.of(context);
-
-    final TextScaler textScaler = MediaQuery.textScalerOf(context)
-        .clamp(maxScaleFactor: 1.3);
-
-    final increaseButton = _NumberStepButton(
-      onUpdate: onIncreaseButtonPressed,
-      borderRadius: const BorderRadius.only(
-        topLeft: textFieldRightButtonBorderRadius,
-        topRight: textFieldRightButtonBorderRadius,
-      ),
-      child: SizedBox(
-        width: textFieldRightButtonFieldWidth,
-        height: textFieldRightButtonFieldHeight / 2,
-        child: Icon(
-          MdiIcons.menuUp,
-          size: textScaler.scale(textFieldRightButtonIconSize),
-          color: increaseButtonEnabled
-              ? colorScheme.outline
-              : colorScheme.outlineVariant,
-        ),
-      ),
-    );
-
-    final decreaseButton = _NumberStepButton(
-      onUpdate: onDecreaseButtonPressed,
-      borderRadius: const BorderRadius.only(
-        bottomLeft: textFieldRightButtonBorderRadius,
-        bottomRight: textFieldRightButtonBorderRadius,
-      ),
-      child: SizedBox(
-        width: textFieldRightButtonFieldWidth,
-        height: textFieldRightButtonFieldHeight / 2,
-        child: Icon(
-          MdiIcons.menuDown,
-          size: textScaler.scale(textFieldRightButtonIconSize),
-          color: decreaseButtonEnabled
-              ? colorScheme.outline
-              : colorScheme.outlineVariant,
-        ),
-      ),
-    );
-
-    final defaultDailyGoal = HabitDailyGoalContainer(type: habitType)
-        .defaultDailyGoal;
-    final textField = TextField(
-      controller: inputController,
-      decoration: InputDecoration(
-        hintText:
-            l10n?.habitDetail_changeGoal_helpText(
-              defaultDailyGoal.toSimpleString(),
-            ) ??
-            "Daily goal, "
-                "default: ${defaultDailyGoal.toSimpleString()}",
-        hintStyle: TextStyle(color: colorScheme.outlineOpacity64),
-        helperText: recordDate != null
-            ? DateFormat.yMMMd(l10n?.localeName).format(recordDate!)
-            : null,
-        counterText:
-            "${NumberFormat().format(minHabitDailyGoal)}"
-            " ~ "
-            "${NumberFormat().format(maxHabitdailyGoal)}",
-      ),
-      keyboardType: const TextInputType.numberWithOptions(
-        decimal: true,
-        signed: false,
-      ),
-      inputFormatters: [TextFormatterCustom.decimalr2],
-      style: textTheme.bodyLarge,
-      onChanged: onValueChanged,
-    );
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Expanded(child: textField),
-        const SizedBox(width: 10),
-        SizedBox(
-          height: textScaler.scale(textFieldRightButtonFieldHeight),
-          width: textScaler.scale(textFieldRightButtonFieldWidth),
-          child: Column(
-            children: [
-              Expanded(child: increaseButton),
-              Expanded(child: decreaseButton),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// Copyright: Leo@stackoverflow 2022
-// see: https://stackoverflow.com/a/71945256
-class _NumberStepButton extends StatefulWidget {
-  final VoidCallback? onUpdate;
-  final Duration minDelay;
-  final Duration initialDelay;
-  final int delaySteps = 2;
-  final BorderRadius? borderRadius;
-  final ShapeBorder? shape = null;
-  final Widget child;
-
-  const _NumberStepButton({
-    this.onUpdate,
-    this.minDelay = const Duration(milliseconds: 60),
-    this.initialDelay = const Duration(milliseconds: 1000),
-    // this.delaySteps = 2,
-    this.borderRadius,
-    // this.shape,
-    required this.child,
-  }) : assert(
-         minDelay <= initialDelay,
-         "The minimum delay cannot be larger than the initial delay",
-       );
-
-  @override
-  _NumberStepButtonState createState() => _NumberStepButtonState();
-}
-
-class _NumberStepButtonState extends State<_NumberStepButton> {
-  late bool _holding;
-  late int _tapDownCount;
-
-  @override
-  void initState() {
-    super.initState();
-    _holding = false;
-    _tapDownCount = 0;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: _stopHolding,
-      onTapDown: (_) => _startHolding(),
-      onTapCancel: _stopHolding,
-      borderRadius: widget.borderRadius,
-      customBorder: widget.shape,
-      child: widget.child,
-    );
-  }
-
-  void _startHolding() async {
-    widget.onUpdate?.call();
-    _tapDownCount += 1;
-
-    final int myCount = _tapDownCount;
-    if (_holding) return;
-    _holding = true;
-
-    final step =
-        (widget.initialDelay - widget.minDelay).inMilliseconds.toDouble() /
-        widget.delaySteps;
-    var delay = widget.initialDelay.inMilliseconds.toDouble();
-
-    while (true) {
-      await Future.delayed(Duration(milliseconds: delay.round()));
-      if (_holding && myCount == _tapDownCount) {
-        widget.onUpdate?.call();
-      } else {
-        return;
-      }
-      if (delay > widget.minDelay.inMilliseconds) delay -= step;
-    }
-  }
-
-  void _stopHolding() {
-    _holding = false;
   }
 }
 
@@ -602,7 +583,7 @@ class _NormalHabitRecordChipList extends StatelessWidget {
         l10n?.habitDetail_changeGoal_doneChipText(
               targetValue.toSimpleString(),
             ) ??
-            "Done: ${targetValue.toSimpleString()}",
+            'Done: ${targetValue.toSimpleString()}',
       ),
       onPressed: onNormalValChipTapped != null
           ? () => onNormalValChipTapped!(targetValue)
@@ -613,8 +594,7 @@ class _NormalHabitRecordChipList extends StatelessWidget {
       avatar: const FittedBox(child: Icon(MdiIcons.closeCircle)),
       label: l10n != null
           ? Text(l10n.habitDetail_changeGoal_undoneChipText)
-          : const Text("Undone"),
-      backgroundColor: null,
+          : const Text('Undone'),
       onPressed: onZeroValChipTapped != null
           ? () => onZeroValChipTapped!(minHabitDailyGoal)
           : null,
@@ -628,7 +608,7 @@ class _NormalHabitRecordChipList extends StatelessWidget {
           l10n?.habitDetail_changeGoal_extraChipText(
                 recordTargetExtraValue!.toSimpleString(),
               ) ??
-              "Extra: ${recordTargetExtraValue!.toSimpleString()}",
+              'Extra: ${recordTargetExtraValue!.toSimpleString()}',
         ),
         onPressed: onExtraValChipTapped != null
             ? () => onExtraValChipTapped!(recordTargetExtraValue)
@@ -642,7 +622,7 @@ class _NormalHabitRecordChipList extends StatelessWidget {
           l10n?.habitDetail_changeGoal_currentChipText(
                 value.toSimpleString(),
               ) ??
-              "Current: ${value.toSimpleString()}",
+              'Current: ${value.toSimpleString()}',
         ),
         onPressed: onCurrentValChipTapped != null
             ? () => onCurrentValChipTapped!(value)

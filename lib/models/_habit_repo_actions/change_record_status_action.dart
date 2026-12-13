@@ -173,11 +173,20 @@ final class AutoChangeRecordStatusAction
     // status changed: unknown -> done(ok) -> done(zero, when applicable)
     // -> skip -> deleted -> done(default)
     // status changed(with valued): unknown -> done(value) -> skip -> deleted
-    // -> done(default). Restoring keeps the stored UUID.
+    // -> done(previous value). Restoring keeps the stored UUID.
     if (orgRecord.isDeleted) {
+      // Keep the previously logged partial value (e.g. 5 of a 7h goal)
+      // instead of replacing it with the goal; plain ok/zero records still
+      // restore to the default ok value.
+      final deletedForm = HabitDailyRecordForm.getImp(
+        type: data.type,
+        value: orgRecord.value,
+        targetValue: data.dailyGoal,
+        extraTargetValue: data.dailyGoalExtra,
+      );
       record = orgRecord.copyWith(
         status: HabitRecordStatus.done,
-        value: data.habitOkValue,
+        value: deletedForm.isValued ? orgRecord.value : data.habitOkValue,
         isDeleted: false,
       );
       return ChangeRecordStatusResult(

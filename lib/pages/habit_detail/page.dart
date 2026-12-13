@@ -38,6 +38,9 @@ import '../../models/habit_freq.dart';
 import '../../models/habit_group.dart';
 import '../../models/habit_reminder.dart';
 import '../../models/habit_status.dart';
+import '../../models/habit_insights.dart';
+import '../../models/habit_stats_calendar.dart';
+import '../../models/habit_streak.dart';
 import '../../providers/app_ui/app_custom_date_format.dart';
 import '../../providers/app_ui/app_developer.dart';
 import '../../providers/app_ui/app_first_day.dart';
@@ -46,6 +49,8 @@ import '../../providers/workflow/habits_file_exporter.dart';
 import '../../routes/navigator_helpers.dart';
 import '../../storage/db/handlers/habit.dart';
 import '../../theme/icon.dart';
+import '../../utils/jalali_date.dart';
+import '_widgets/stats_zoom.dart';
 import '../../utils/xshare.dart';
 import '../../widgets/animations.dart';
 import '../../widgets/helpers.dart';
@@ -95,10 +100,49 @@ class HabitDetailPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Must run before PageProviders computes any chart/statistics data so all
+    // aggregations (history, frequency, score, insights) use the same calendar.
+    statsLocaleName = Localizations.maybeLocaleOf(context)?.toString();
     return PageProviders(
       child: _Page(habitUUID: habitUUID, color: color),
     );
   }
+}
+
+/// Last day statistics are calculated for: today, or the habit's end date
+/// (start date + target days - 1) once that date has passed.
+HabitDate _habitStatsToday(HabitDate startDate, int? targetDays) {
+  final now = HabitDate.now();
+  if (targetDays == null || targetDays <= 0) return now;
+  final end = startDate.addDays(targetDays - 1);
+  return end.isBefore(now) ? end : now;
+}
+
+/// Human readable frequency goal, e.g. "۴ بار در هفته" or "۲۱ روز در ۲۵ روز".
+String _frequencyGoalText(HabitFrequency frequency, bool fa) {
+  String n(int v) => fa ? toPersianDigits(v) : '$v';
+  if (frequency.isDaily) return fa ? 'هر روز' : 'Every day';
+  return switch (frequency.type) {
+    HabitFrequencyType.weekly =>
+      fa
+          ? '${n(frequency.freq)} بار در هفته'
+          : '${frequency.freq} times a week',
+    HabitFrequencyType.monthly =>
+      fa
+          ? '${n(frequency.freq)} بار در ماه'
+          : '${frequency.freq} times a month',
+    HabitFrequencyType.custom =>
+      fa
+          ? '${n(frequency.freq)} روز در ${n(frequency.days)} روز'
+          : '${frequency.freq} days in ${frequency.days} days',
+    HabitFrequencyType.unknown => '',
+  };
+}
+
+/// Whether the habit's end date is already in the past.
+bool _isHabitEnded(HabitDate startDate, int? targetDays) {
+  if (targetDays == null || targetDays <= 0) return false;
+  return startDate.addDays(targetDays - 1).isBefore(HabitDate.now());
 }
 
 class _Page extends StatefulWidget {
@@ -453,6 +497,116 @@ class _PageState extends State<_Page>
       );
     }
 
+    Widget buildNoteTile(BuildContext context) {
+      return Selector<HabitDetailViewModel, HabitUUID?>(
+        selector: (context, vm) => vm.habitUUID,
+        builder: (context, uuid, _) {
+          if (uuid == null) return const SizedBox.shrink();
+          return L10nBuilder(
+            builder: (context, l10n) => HabitDetailNoteTile(
+              key: ValueKey(uuid),
+              habitUUID: uuid,
+              localeName: l10n?.localeName,
+            ),
+          );
+        },
+      );
+    }
+
+    Widget buildStreakTile(BuildContext context) {
+      return Selector<HabitDetailViewModel, Key>(
+        selector: (context, vm) => vm.getInsideVersion(),
+        shouldRebuild: (previous, next) => previous != next,
+        builder: (context, _, child) {
+          final viewmodel = context.read<HabitDetailViewModel>();
+          final detailData = viewmodel.habitDetailData;
+          if (detailData == null) return const SizedBox.shrink();
+          final today = _habitStatsToday(
+            detailData.data.startDate,
+            detailData.data.targetDays,
+          );
+          return L10nBuilder(
+            builder: (context, l10n) {
+              final useJalali = isJalaliEnabled(l10n?.localeName);
+              final stats = calculateHabitStreak(
+                habit: detailData.data,
+                today: today,
+                firstDay: viewmodel.firstday,
+                useJalali: useJalali,
+              );
+              final summaryStats = calculateHabitSummaryStats(
+                habit: detailData.data,
+                today: today,
+                firstDay: viewmodel.firstday,
+                useJalali: useJalali,
+              );
+              return HabitDetailStreakTile(
+                stats: stats,
+                localeName: l10n?.localeName,
+                habitColor: detailData.data.color,
+                summaryStats: summaryStats,
+                today: today,
+              );
+            },
+          );
+        },
+      );
+    }
+
+    Widget buildInsightTiles(BuildContext context) {
+      return Selector<HabitDetailViewModel, Key>(
+        selector: (context, vm) => vm.getInsideVersion(),
+        shouldRebuild: (previous, next) => previous != next,
+        builder: (context, _, child) {
+          final viewmodel = context.read<HabitDetailViewModel>();
+          final detailData = viewmodel.habitDetailData;
+          if (detailData == null) return const SizedBox.shrink();
+          final today = _habitStatsToday(
+            detailData.data.startDate,
+            detailData.data.targetDays,
+          );
+          final unit = viewmodel.habitDailyGoalUnit;
+          final isQuantitative =
+              detailData.data.type != HabitType.negative &&
+              (detailData.data.dailyGoal != 1 ||
+                  (unit != null && unit.trim().isNotEmpty));
+          return L10nBuilder(
+            builder: (context, l10n) => Column(
+              children: [
+                StatsZoomResetButton(fa: isPersianLocale(l10n?.localeName)),
+                HabitDetailTargetTile(
+                  habit: detailData.data,
+                  today: today,
+                  firstDay: viewmodel.firstday,
+                  localeName: l10n?.localeName,
+                  dailyGoalUnit: unit,
+                  isQuantitative: isQuantitative,
+                ),
+                kHabitDivider,
+                HabitDetailAdherenceTile(
+                  habit: detailData.data,
+                  today: today,
+                  firstDay: viewmodel.firstday,
+                  localeName: l10n?.localeName,
+                  habitColor: detailData.data.color,
+                ),
+                kHabitDivider,
+                HabitDetailWeekdayTile(
+                  habit: detailData.data,
+                  today: today,
+                  localeName: l10n?.localeName,
+                  habitColor: detailData.data.color,
+                  isQuantitative: isQuantitative,
+                  dailyGoalUnit: unit,
+                ),
+                kHabitDivider,
+              ],
+            ),
+          );
+        },
+      );
+    }
+
     Widget buildHeatmap(BuildContext context) {
       final viewmodel = context.read<HabitDetailViewModel>();
 
@@ -479,21 +633,38 @@ class _PageState extends State<_Page>
           );
         }
 
+        // The subtitle shows the frequency goal ("4 times a week"); the daily
+        // goal with its unit goes next to the title when it carries meaning.
+        final fa = isPersianLocale(l10n?.localeName);
+        final goalValue = viewmodel.habitOkValue?.toSimpleString() ?? '';
+        final goalText = fa ? toPersianDigits(goalValue) : goalValue;
+        final dailyGoalText = isUnitExist ? '$goalText ${unit!.trim()}' : goalText;
+        final showDailyGoal =
+            isUnitExist || (goalValue.isNotEmpty && goalValue != '1');
+        final frequency = viewmodel.habitDetailData?.data.frequency;
+        final frequencyText = frequency == null
+            ? ''
+            : _frequencyGoalText(frequency, fa);
+        final baseTitle = fa
+            ? 'هدف'
+            : (l10n?.habitDetail_descDailyGoal_titleText(
+                    viewmodel.habitType?.dbCode ?? 0,
+                  ) ??
+                  "Goal");
         return HabitDescCellTile(
-          titleText:
-              l10n?.habitDetail_descDailyGoal_titleText(
-                viewmodel.habitType?.dbCode ?? 0,
-              ) ??
-              "Goal",
-          subtitleText: viewmodel.habitOkValue?.toSimpleString() ?? '',
-          tooltipText: isUnitExist
-              ? l10n?.habitDetail_descDailyGoal_unitText(unit)
-              : null,
+          titleText: showDailyGoal ? '$baseTitle ($dailyGoalText)' : baseTitle,
+          subtitleText: frequencyText.isNotEmpty ? frequencyText : dailyGoalText,
           tooltipRichText: getTooltipRichText(context),
         );
       }
 
       Widget buildDescTargetDaysTile(BuildContext context, L10n? l10n) {
+        if (isPersianLocale(l10n?.localeName)) {
+          return HabitDescCellTile(
+            titleText: 'دوره عادت',
+            subtitleText: '${toPersianDigits(viewmodel.habitTargetDays!)} روزه',
+          );
+        }
         return HabitDescCellTile(
           titleText:
               l10n?.habitDetail_descTargetDays_titleText(
@@ -510,12 +681,212 @@ class _PageState extends State<_Page>
         return Selector<HabitDetailViewModel, Key>(
           selector: (context, viewmodel) => viewmodel.getInsideVersion(),
           shouldRebuild: (previous, next) => previous != next,
-          builder: (context, value, child) => HabitDescCellTile(
-            titleText:
-                L10n.of(context)?.habitDetail_descRecordsNum_titleText ??
-                'Records',
-            subtitleText: "${viewmodel.habitRecordsTotalNum}",
-          ),
+          builder: (context, value, child) {
+            final fa = isPersianLocale(l10n?.localeName);
+            final detailData = viewmodel.habitDetailData;
+            final days = detailData?.data.targetDays;
+            if (detailData == null || days == null || days <= 0) {
+              return HabitDescCellTile(
+                titleText: fa ? 'پایان عادت' : 'Habit end',
+                subtitleText: fa ? 'بدون تاریخ مشخص' : 'No end date',
+              );
+            }
+            final end = detailData.data.startDate.addDays(days - 1);
+            final diff = end.epochDay - HabitDate.now().epochDay;
+            return Selector<
+              AppCustomDateYmdHmsConfigViewModel,
+              CustomDateYmdHmsConfig
+            >(
+              selector: (context, vm) => vm.config,
+              builder: (context, config, _) {
+                final dateText = formatCustomYmd(
+                  config,
+                  end,
+                  l10n?.localeName,
+                );
+                String n(int v) => fa ? toPersianDigits(v) : '$v';
+                final String status;
+                if (diff > 0) {
+                  status = fa ? '${n(diff)} روز مانده' : '${n(diff)} days left';
+                } else if (diff == 0) {
+                  status = fa ? 'امروز' : 'today';
+                } else {
+                  status = fa
+                      ? 'تمام‌شده، ${n(-diff)} روز پیش'
+                      : 'finished ${n(-diff)} days ago';
+                }
+                return HabitDescCellTile(
+                  titleText: fa
+                      ? 'پایان عادت ($status)'
+                      : 'Habit end ($status)',
+                  subtitleText: dateText,
+                );
+              },
+            );
+          },
+        );
+      }
+
+      Widget buildExtraRecordSummary(BuildContext context, L10n? l10n) {
+        return Selector<HabitDetailViewModel, Key>(
+          selector: (context, vm) => vm.getInsideVersion(),
+          shouldRebuild: (previous, next) => previous != next,
+          builder: (context, _, _) {
+            final detailData = viewmodel.habitDetailData;
+            if (detailData == null) return const SizedBox.shrink();
+            final locale = l10n?.localeName;
+            final fa = isPersianLocale(locale);
+            final useJalali = isJalaliEnabled(locale);
+            final summaryStats = calculateHabitSummaryStats(
+              habit: detailData.data,
+              today: _habitStatsToday(
+                detailData.data.startDate,
+                detailData.data.targetDays,
+              ),
+              firstDay: viewmodel.firstday,
+              useJalali: useJalali,
+            );
+            String fmtNum(int v) => fa ? toPersianDigits(v) : '$v';
+            final theme = Theme.of(context);
+            final scheme = theme.colorScheme;
+            Widget metric(
+              String label,
+              String val, {
+              String? sub,
+              Color? valueColor,
+            }) => Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 10.5,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      val,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: valueColor ?? scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (sub != null)
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        sub,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+            final ended = _isHabitEnded(
+              detailData.data.startDate,
+              detailData.data.targetDays,
+            );
+            Widget withEndedNotice(Widget box) {
+              // No end date: nothing to explain ("بدون تاریخ مشخص" is shown in
+              // the end-date cell).
+              if (detailData.data.targetDays <= 0) return box;
+              final endDate = detailData.data.startDate.addDays(
+                detailData.data.targetDays - 1,
+              );
+              final dateText = formatCustomYmd(
+                context.read<AppCustomDateYmdHmsConfigViewModel>().config,
+                endDate,
+                locale,
+              );
+              final notice = ended
+                  ? (fa
+                        ? 'این عادت در تاریخ $dateText به پایان رسیده است.\n'
+                              'آمار نمایش‌داده‌شده تا این تاریخ محاسبه شده است.\n'
+                              'برای محاسبه آمار جدید، تاریخ پایان را تغییر دهید.'
+                        : 'This habit ended on $dateText.\n'
+                              'Statistics are calculated up to that date.\n'
+                              'Change the end date to calculate new statistics.')
+                  : (fa
+                        ? 'آمار این عادت فقط تا تاریخ پایان ($dateText) محاسبه می‌شود '
+                              'و روزهای بعد از آن در آمار نمی‌آید.'
+                        : 'Statistics are calculated only up to the end date '
+                              '($dateText); later days are not counted.');
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  box,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      notice,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return withEndedNotice(Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    metric(
+                      fa ? 'کل روزهای مورد انتظار' : 'Expected days',
+                      fa
+                          ? '${fmtNum(summaryStats.planExpectedDays)} روز'
+                          : '${summaryStats.planExpectedDays} days',
+                      sub: fa
+                          ? 'از ${fmtNum(summaryStats.planTotalDays)} روز'
+                          : 'of ${summaryStats.planTotalDays} days',
+                    ),
+                    metric(
+                      fa ? 'روزهای موفق' : 'Successful days',
+                      fa
+                          ? '${fmtNum(summaryStats.doneDays)} روز'
+                          : '${summaryStats.doneDays} days',
+                      sub: fa
+                          ? 'از ${fmtNum(summaryStats.totalElapsedDays)} روز'
+                          : 'of ${summaryStats.totalElapsedDays} days',
+                      valueColor: const Color(0xFF4CAF50),
+                    ),
+                    metric(
+                      fa ? 'روزهای ثبت‌نشده' : 'Unlogged days',
+                      fa
+                          ? '${fmtNum(summaryStats.unloggedPastDays)} روز'
+                          : '${summaryStats.unloggedPastDays} days',
+                      sub: fa
+                          ? 'از ${fmtNum(summaryStats.totalElapsedDays)} روز'
+                          : 'of ${summaryStats.totalElapsedDays} days',
+                      valueColor: summaryStats.unloggedPastDays > 0
+                          ? scheme.error
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ));
+          },
         );
       }
 
@@ -529,6 +900,7 @@ class _PageState extends State<_Page>
             descDailyGoalWidget: buildHabitDescCellTile(context, l10n),
             descTargetDaysWidget: buildDescTargetDaysTile(context, l10n),
             descRecordsNumWidget: buildDescRecordsNumTile(context, l10n),
+            extraSummaryWidget: buildExtraRecordSummary(context, l10n),
             padding: kHabitDetailWidgetPadding.copyWith(top: 16.0),
             useSideBySideLayout: useSideBySideLayout,
             startDate: startDate,
@@ -802,21 +1174,27 @@ class _PageState extends State<_Page>
                     switch (chartvm.chartCombine) {
                       case HabitDetailFreqChartCombine.monthly:
                         return Text(
-                          configvm.config
-                              .getYMFormatterForFreqChart(l10n?.localeName)
-                              .format(lastDate),
+                          formatCustomFreqYm(
+                            configvm.config,
+                            lastDate,
+                            l10n?.localeName,
+                          ),
                         );
                       case HabitDetailFreqChartCombine.yearly:
                         return Text(
-                          configvm.config
-                              .getYFormatterForFreqChart(l10n?.localeName)
-                              .format(lastDate),
+                          formatCustomFreqY(
+                            configvm.config,
+                            lastDate,
+                            l10n?.localeName,
+                          ),
                         );
                       case HabitDetailFreqChartCombine.weekly:
                         return Text(
-                          configvm.config
-                              .getYMDFormatterForFreqChart(l10n?.localeName)
-                              .format(lastDate),
+                          formatCustomFreqYmd(
+                            configvm.config,
+                            lastDate,
+                            l10n?.localeName,
+                          ),
                         );
                     }
                   },
@@ -831,21 +1209,27 @@ class _PageState extends State<_Page>
                     switch (chartvm.chartCombine) {
                       case HabitDetailFreqChartCombine.monthly:
                         return Text(
-                          configvm.config
-                              .getYMFormatterForFreqChart(l10n?.localeName)
-                              .format(firstDate),
+                          formatCustomFreqYm(
+                            configvm.config,
+                            firstDate,
+                            l10n?.localeName,
+                          ),
                         );
                       case HabitDetailFreqChartCombine.yearly:
                         return Text(
-                          configvm.config
-                              .getYFormatterForFreqChart(l10n?.localeName)
-                              .format(firstDate),
+                          formatCustomFreqY(
+                            configvm.config,
+                            firstDate,
+                            l10n?.localeName,
+                          ),
                         );
                       case HabitDetailFreqChartCombine.weekly:
                         return Text(
-                          configvm.config
-                              .getYMDFormatterForFreqChart(l10n?.localeName)
-                              .format(firstDate),
+                          formatCustomFreqYmd(
+                            configvm.config,
+                            firstDate,
+                            l10n?.localeName,
+                          ),
                         );
                     }
                   },
@@ -967,15 +1351,20 @@ class _PageState extends State<_Page>
               } else {
                 switcherWidget = SliverList(
                   delegate: SliverChildListDelegate([
+                    buildNoteTile(context),
                     builSummaryTile(context),
                     buildHeatmap(context),
                     kHabitDivider,
+                    buildStreakTile(context),
+                    kHabitDivider,
+                    buildInsightTiles(context),
                     buildScoreChartTile(context),
                     kHabitDivider,
                     buildFreqChartTile(context),
                     if (context
-                        .read<HabitDetailViewModel>()
-                        .habitDesc
+                        .select<HabitDetailViewModel, String>(
+                          (vm) => vm.habitDesc,
+                        )
                         .isNotEmpty) ...[
                       kHabitDivider,
                       buildDescInfo(context),
@@ -1023,12 +1412,12 @@ class _PageState extends State<_Page>
         floatingActionButtonLocation: AdaptiveOcclusionFabLocation.resolveOf(
           context,
         ),
-        body: CustomScrollView(
+        body: StatsZoomGestureDetector(child: CustomScrollView(
           slivers: [
             buildAppbar(context),
             EnhancedSafeArea.edgeToEdgeSafe(
               withSliver: true,
-              child: buildBody(context),
+              child: StatsZoomTextScale(child: buildBody(context)),
             ),
             if (scope != null)
               SliverToBoxAdapter(
@@ -1043,7 +1432,7 @@ class _PageState extends State<_Page>
               ),
             if (kDebugMode) _buildScrollablePlaceHolder(context),
           ],
-        ),
+        )),
         floatingActionButton: adaptiveStyle == AdaptiveStyle.apple
             ? null
             : scope == null
@@ -1071,6 +1460,7 @@ final class _HabitOtherInfoData {
       reminder = vm.habitDetailData?.data.reminder,
       frequency = vm.habitDetailData?.data.frequency,
       startDate = vm.habitStartDate,
+      targetDays = vm.habitTargetDays,
       createTime = vm.habitDetailData?.createT,
       modifyTime = vm.habitDetailData?.modifyT;
 
@@ -1080,6 +1470,7 @@ final class _HabitOtherInfoData {
   final HabitReminder? reminder;
   final HabitFrequency? frequency;
   final HabitDate startDate;
+  final int? targetDays;
   final DateTime? createTime;
   final DateTime? modifyTime;
 
@@ -1093,6 +1484,7 @@ final class _HabitOtherInfoData {
           reminder == other.reminder &&
           frequency == other.frequency &&
           startDate == other.startDate &&
+          targetDays == other.targetDays &&
           createTime == other.createTime &&
           modifyTime == other.modifyTime;
 
@@ -1104,6 +1496,7 @@ final class _HabitOtherInfoData {
     reminder,
     frequency,
     startDate,
+    targetDays,
     createTime,
     modifyTime,
   );
@@ -1177,11 +1570,27 @@ class _OtherInfo extends StatelessWidget {
                 ? Text(l10n.habitDetail_startDateTile_title)
                 : const Text("Start Date"),
             subTitle: Text(
-              config.getYMDFormatter(l10n?.localeName).format(info.startDate),
+              formatCustomYmd(config, info.startDate, l10n?.localeName),
             ),
             leading: const Icon(Icons.schedule_outlined),
           ),
         ),
+        // end date
+        if (info.targetDays != null && info.targetDays! > 0)
+          Selector<AppCustomDateYmdHmsConfigViewModel, CustomDateYmdHmsConfig>(
+            selector: (context, vm) => vm.config,
+            builder: (context, config, child) {
+              final fa = isPersianLocale(l10n?.localeName);
+              final endDate = info.startDate.addDays(info.targetDays! - 1);
+              return HabitOtherInfoTile(
+                title: Text(fa ? 'تاریخ پایان' : 'End Date'),
+                subTitle: Text(
+                  formatCustomYmd(config, endDate, l10n?.localeName),
+                ),
+                leading: const Icon(Icons.event_available_outlined),
+              );
+            },
+          ),
         // create date
         if (info.createTime != null)
           Selector<AppCustomDateYmdHmsConfigViewModel, CustomDateYmdHmsConfig>(
@@ -1191,7 +1600,7 @@ class _OtherInfo extends StatelessWidget {
                   ? Text(l10n.habitDetail_createDateTile_title)
                   : const Text("Created"),
               subTitle: Text(
-                config.getFormatter(l10n?.localeName).format(info.createTime!),
+                formatCustomYmdHms(config, info.createTime!, l10n?.localeName),
               ),
               leading: const Icon(HabitCalIcons.calendarcreate),
             ),
@@ -1205,7 +1614,7 @@ class _OtherInfo extends StatelessWidget {
                   ? Text(l10n.habitDetail_modifyDateTile_title)
                   : const Text("Modified"),
               subTitle: Text(
-                config.getFormatter(l10n?.localeName).format(info.modifyTime!),
+                formatCustomYmdHms(config, info.modifyTime!, l10n?.localeName),
               ),
               leading: const Icon(HabitCalIcons.calendarmodify),
               padding: const EdgeInsets.only(bottom: 6.0),

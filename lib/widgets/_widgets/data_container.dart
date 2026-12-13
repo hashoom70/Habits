@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../extensions/datetime_extensions.dart';
 import '../../utils/app_clock.dart';
+import '../../utils/jalali_date.dart';
 
 class DateContainer extends StatelessWidget {
   final DateTime? date;
@@ -33,20 +34,27 @@ class DateContainer extends StatelessWidget {
 
     final today = AppClock().now();
     final showDate = date ?? today;
-    final content = <Widget>[];
     if (showDate.isSameDate(today)) {
       labelStyle = labelStyle?.copyWith(color: theme.colorScheme.primary);
     } else if (showDate.difference(today).inDays.abs() == 1) {
       labelStyle = labelStyle?.copyWith(color: theme.colorScheme.secondary);
     }
     final localeString = Localizations.localeOf(context).toLanguageTag();
-    content.addAll([
-      Text(
-        DateFormat("MM/dd", localeString).format(showDate),
-        style: labelStyle,
-      ),
-      Text(DateFormat("E", localeString).format(showDate), style: labelStyle),
-    ]);
+    final useJalali = isJalaliEnabled(localeString);
+    final fa = isPersianLocale(localeString);
+
+    final String dateText;
+    final String weekdayText;
+    if (useJalali) {
+      dateText = formatJalaliCompactMd(showDate, persianDigits: fa);
+      weekdayText = fa
+          ? persianWeekdayFull(showDate)
+          : DateFormat("E", localeString).format(showDate);
+    } else {
+      dateText = DateFormat("MM/dd", localeString).format(showDate);
+      weekdayText = DateFormat("E", localeString).format(showDate);
+    }
+
     return Container(
       padding: padding ?? const EdgeInsets.all(8.0),
       width: width,
@@ -54,7 +62,13 @@ class DateContainer extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.center,
-        children: content,
+        children: [
+          Text(dateText, style: labelStyle),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(weekdayText, maxLines: 1, style: labelStyle),
+          ),
+        ],
       ),
     );
   }

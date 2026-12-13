@@ -113,8 +113,8 @@ Future<bool> scheduleStickyTestNotification({required bool fa}) async {
 /// Handles the plugin's background callback for the test notification: a swipe
 /// posts it again (exactly what happens to a sticky habit reminder).
 ///
-/// The caller must have initialised `AppInfo` and the notification service in
-/// this isolate first.
+/// The caller must have read the package info (`AppInfo().initPackageOnly()`)
+/// in this isolate first: the channel id is built from the package name.
 Future<void> handleStickyTestResponse(NotificationResponse response) async {
   if (response.notificationResponseType !=
       NotificationResponseType.notificationDismissed) {

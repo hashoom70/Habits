@@ -129,7 +129,8 @@ class HabitDetailViewModel extends ChangeNotifier
       ..subscribe<HabitDataChangedEvent>()
       ..subscribe<HabitStatusChangedEvent>()
       ..subscribe<HabitRecordsChangedEvent>()
-      ..subscribe<GroupChangedEvent>();
+      ..subscribe<GroupChangedEvent>()
+      ..subscribe<ReloadDataEvent>();
   }
 
   @override
@@ -142,7 +143,8 @@ class HabitDetailViewModel extends ChangeNotifier
     HabitStatusChangedEvent() => _handleHabitChanged(event.uuidList),
     HabitRecordsChangedEvent() => _handleHabitChanged(event.uuidList),
     GroupChangedEvent() => _handleGroupChanged(event),
-    ReloadDataEvent() => null,
+    ReloadDataEvent() =>
+        event.msg == 'background_notification_checkin' ? requestReload() : null,
   };
 
   void _handleHabitChanged(Iterable<HabitUUID> uuidList) {
@@ -517,6 +519,7 @@ class HabitDetailViewModel extends ChangeNotifier
   Future<ChangeRecordStatusResult?> changeRecordValue(
     HabitRecordDate date,
     HabitDailyGoal newValue, {
+    String? reason,
     bool listen = true,
   }) async {
     final data = _habitDetailData?.data;
@@ -526,6 +529,7 @@ class HabitDetailViewModel extends ChangeNotifier
       preAction: ChangeMultiRecordStatusAction(
         data: data,
         goal: newValue,
+        reason: reason,
         dateList: [date],
       ),
       postActionBuilder: (results) =>
@@ -573,6 +577,26 @@ class HabitDetailViewModel extends ChangeNotifier
   ///
   /// When [summary] is mounted, delegates to [habit_summary.HabitDetailAdapter.onHabitDataChanged];
   /// otherwise fires [ReloadDataEvent] directly.
+  Future<bool> updateHabitDesc(
+    String newDesc, {
+    habit_summary.HabitDetailAdapter? summary,
+  }) async {
+    final uuid = habitUUID;
+    if (uuid == null) return false;
+    final updated = await _access.updateHabitDesc(uuid, newDesc);
+    if (updated == null) return false;
+    _habitDetailData?.data.desc = newDesc;
+    if (mounted) {
+      notifyListeners();
+    }
+    if (summary?.mounted == true) {
+      summary!.onHabitDataChanged();
+    } else {
+      _eventSubs?.pushHabitEdited(uuid);
+    }
+    return true;
+  }
+
   void onEditCompleted({habit_summary.HabitDetailAdapter? summary}) {
     requestReload();
     if (summary?.mounted != true) {

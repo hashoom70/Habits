@@ -361,6 +361,10 @@ class HabitSummaryData with DirtyMarkMixin {
   HabitColor color;
   HabitDailyGoal dailyGoal;
   HabitDailyGoal? dailyGoalExtra;
+
+  /// Unit of the daily goal (hours, steps, ...). Only filled when the loading
+  /// query selected the column; `null` otherwise.
+  String? dailyGoalUnit;
   int targetDays;
   HabitFrequency frequency;
   HabitStartDate startDate;
@@ -423,6 +427,7 @@ class HabitSummaryData with DirtyMarkMixin {
     required this.color,
     required this.dailyGoal,
     this.dailyGoalExtra,
+    this.dailyGoalUnit,
     required this.targetDays,
     required this.frequency,
     required this.startDate,
@@ -447,6 +452,7 @@ class HabitSummaryData with DirtyMarkMixin {
       ),
       dailyGoal = cell.dailyGoal!,
       dailyGoalExtra = cell.dailyGoalExtra,
+      dailyGoalUnit = cell.dailyGoalUnit,
       targetDays = cell.targetDays!,
       frequency = HabitFrequency.fromJson({
         "type": cell.freqType,

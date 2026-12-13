@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import '../group_folder/page.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mhabit_adaptive_ui/mhabit_adaptive_ui.dart';
 import 'package:provider/provider.dart';
@@ -383,7 +384,21 @@ class _GroupManageContent extends StatelessWidget {
       if (vm.selectionMode) {
         vm.toggleSelection(uuid);
       } else {
-        onEdit(uuid);
+        // Tap opens the folder's habits. Long press (see the tile wiring)
+        // still opens the editor.
+        final match = groups.where((g) => g.uuid == uuid);
+        if (match.isEmpty) return;
+        final group = match.first;
+        Navigator.of(context)
+            .push<String>(
+              MaterialPageRoute<String>(
+                builder: (_) =>
+                    GroupFolderPage(groupUUID: uuid, groupName: group.name),
+              ),
+            )
+            .then((result) {
+              if (result == 'edit') onEdit(uuid);
+            });
       }
     }
 

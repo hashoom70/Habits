@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// is visible. When a button seems to do nothing, this trace shows how far it
 /// got (it is displayed in the sticky status dialog of the settings page).
 const String _kTraceKey = 'pref_bg_trace';
-const int _kTraceMaxLines = 14;
+const int _kTraceMaxLines = 24;
 
 String _two(int v) => v.toString().padLeft(2, '0');
 
@@ -20,8 +20,9 @@ String _stamp(DateTime t) =>
 /// Appends [message] (never throws).
 Future<void> traceBackground(String message) async {
   try {
+    // No reload here: every platform call counts when the process may be
+    // stopped by the system any moment after the broadcast.
     final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
     final lines = List<String>.of(prefs.getStringList(_kTraceKey) ?? const []);
     lines.add('${_stamp(DateTime.now())} $message');
     while (lines.length > _kTraceMaxLines) {

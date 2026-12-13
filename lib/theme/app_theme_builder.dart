@@ -272,6 +272,7 @@ class AppThemeBuilder {
   String? getFontFamily() {
     return switch (defaultTargetPlatform) {
       TargetPlatform.linux => linuxBundledFontFamily,
+      TargetPlatform.android => 'NotoSans',
       _ => null,
     };
   }

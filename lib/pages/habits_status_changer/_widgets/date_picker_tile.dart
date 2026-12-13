@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//     https://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,13 +13,14 @@
 // limitations under the License.
 
 import 'package:flutter_material_design_icons/flutter_material_design_icons.dart';
-import 'package:intl/intl.dart';
 import 'package:mhabit_adaptive_ui/material.dart';
 
 import '../../../common/utils.dart';
 import '../../../l10n/localizations.dart';
 import '../../../models/custom_date_format.dart';
 import '../../../models/habit_date.dart';
+import '../../../utils/jalali_date.dart';
+import '../../../widgets/_widgets/jalali_date_picker_dialog.dart';
 import '../../../widgets/widgets.dart';
 
 class DatePickerTile extends StatefulWidget {
@@ -73,22 +74,31 @@ class _DatePickerTileState extends State<DatePickerTile> {
     }
   }
 
-  DateFormat _getDateFormat([L10n? l10n]) =>
-      widget.formatter?.getYMDBatchCheckinFormatter(l10n?.localeName) ??
-      DateFormat.yMMMMd(l10n?.localeName);
+  String _formatDate(HabitDate date, [L10n? l10n]) =>
+      formatCustomBatchCheckinYmd(widget.formatter, date, l10n?.localeName);
 
   void _onDatePressed(HabitDate date) async {
     if (!mounted) return;
-    // TODO(mhabit-adaptive-dialog): Adapt the Material date picker separately;
-    // preserve date bounds, draft selection and DateTime/null handling.
-    final result = await showDatePicker(
-      context: context,
-      initialDate: date,
-      firstDate: firstDate,
-      lastDate: lastDate,
-      initialDatePickerMode: DatePickerMode.day,
-      initialEntryMode: DatePickerEntryMode.calendarOnly,
-    );
+    final localeTag = L10n.of(context)?.localeName ??
+        Localizations.maybeLocaleOf(context)?.toLanguageTag();
+    final DateTime? result;
+    if (isJalaliEnabled(localeTag)) {
+      result = await showJalaliDatePickerDialog(
+        context: context,
+        initialDate: date,
+        firstDate: firstDate,
+        lastDate: lastDate,
+      );
+    } else {
+      result = await showDatePicker(
+        context: context,
+        initialDate: date,
+        firstDate: firstDate,
+        lastDate: lastDate,
+        initialDatePickerMode: DatePickerMode.day,
+        initialEntryMode: DatePickerEntryMode.calendarOnly,
+      );
+    }
     if (!mounted || result == null) return;
     _updateSelectedDate(HabitDate.dateTime(result));
   }
@@ -121,7 +131,7 @@ class _DatePickerTileState extends State<DatePickerTile> {
             flex: 10,
             child: L10nBuilder(
               builder: (context, l10n) => _DateTimeCell(
-                formatter: _getDateFormat(l10n),
+                labelText: _formatDate(_selectDate, l10n),
                 date: _selectDate,
                 onPressed: _onDatePressed,
               ),
@@ -140,12 +150,12 @@ class _DatePickerTileState extends State<DatePickerTile> {
 }
 
 class _DateTimeCell extends StatelessWidget {
-  final DateFormat formatter;
+  final String labelText;
   final HabitDate date;
   final void Function(HabitDate date)? onPressed;
 
   const _DateTimeCell({
-    required this.formatter,
+    required this.labelText,
     required this.date,
     this.onPressed,
   });
@@ -158,7 +168,7 @@ class _DateTimeCell extends StatelessWidget {
         icon: const Icon(MdiIcons.calendarEditOutline, size: 16),
         label: FittedBox(
           child: Text(
-            formatter.format(date),
+            labelText,
             style: Theme.of(context).textTheme.titleLarge,
           ),
         ),

@@ -54,6 +54,9 @@ import 'sticky_window.dart';
 Future<void> habitNotificationBackgroundTap(
   NotificationResponse response,
 ) async {
+  _tapClock
+    ..reset()
+    ..start();
   await traceBackground(
     'recv action=${response.actionId ?? '-'} '
     'type=${response.notificationResponseType.name} id=${response.id}',
@@ -61,31 +64,43 @@ Future<void> habitNotificationBackgroundTap(
   try {
     await _handleBackgroundResponse(response);
   } on Object catch (e) {
-    await traceBackground('crashed: $e');
+    await traceBackground('crashed +${_tapClock.elapsedMilliseconds}ms: $e');
   }
 }
 
-/// Runs [body]; a failure is traced and does not stop the next step.
-Future<bool> _step(String name, Future<void> Function() body) async {
+/// Time since the button was received (shown in the trace).
+final Stopwatch _tapClock = Stopwatch();
+
+/// Runs [body] for at most [timeout]; the outcome is traced with its time,
+/// and a failure or a hang does not stop the next step.
+Future<bool> _step(
+  String name,
+  Future<void> Function() body, {
+  Duration timeout = const Duration(seconds: 4),
+}) async {
   try {
-    await body();
+    await body().timeout(timeout);
+    await traceBackground('$name ok +${_tapClock.elapsedMilliseconds}ms');
     return true;
   } on Object catch (e) {
-    await traceBackground('$name failed: $e');
+    await traceBackground(
+      '$name failed +${_tapClock.elapsedMilliseconds}ms: $e',
+    );
     return false;
   }
 }
 
 Future<void> _handleBackgroundResponse(NotificationResponse response) async {
+  // The package name is all the notification channel ids need, so only that
+  // is read first (the full AppInfo.init also talks to the system UI, which
+  // can wait forever in this isolate).
+  await _step('package', () => AppInfo().initPackageOnly());
+
   if (response.id == kStickyTestNotificationId) {
-    await _step('appinfo', () async {
-      await AppInfo().init();
-    });
-    await _step('notify', () async {
-      await NotificationService().init();
-    });
     await handleStickyTestResponse(response);
-    await traceBackground('sticky test handled');
+    await traceBackground(
+      'sticky test handled +${_tapClock.elapsedMilliseconds}ms',
+    );
     return;
   }
   final request = HabitNotificationRequest.tryParse(response);
@@ -99,12 +114,14 @@ Future<void> _handleBackgroundResponse(NotificationResponse response) async {
   final actionId = request.actionId;
   if (!isDismissed && actionId == null) return;
 
-  await _step('logger', () async {
-    await AppLoggerMananger().init();
-  });
-  await _step('appinfo', () async {
-    await AppInfo().init();
-  });
+  // A swiped sticky reminder comes back first, at once, from what the
+  // notification itself carries (Loop does the same in its native
+  // `onDismiss`), before anything slower is set up. The database step below
+  // then only corrects the buttons for a quantity habit, or takes the
+  // reminder away again when the habit has been logged in the meantime (for
+  // example by sync).
+  if (isDismissed) await _repostWithoutDatabase(request);
+
   await _step('notify', () async {
     await NotificationService().init();
   });
@@ -112,12 +129,19 @@ Future<void> _handleBackgroundResponse(NotificationResponse response) async {
     await LocalTimeZoneManager().init();
   });
 
-  // A swiped sticky reminder comes back first, at once, from what the
-  // notification itself carries (Loop does the same in its native
-  // `onDismiss`). The database step below then only corrects the buttons for
-  // a quantity habit, or takes the reminder away again when the habit has
-  // been logged in the meantime (for example by sync).
-  if (isDismissed) await _repostWithoutDatabase(request);
+  // "Not done" and "Snooze" need nothing but the payload and the preferences,
+  // so they take effect right away; the database step below only completes
+  // them (for example re-registering the repeating reminder).
+  if (!isDismissed &&
+      (actionId == habitReminderNotDoneActionId ||
+          actionId == habitReminderSnoozeActionId ||
+          isHabitNotDoneInput(request.input))) {
+    await _step('quick', () => _fallbackWithoutDatabase(request, actionId!));
+  }
+
+  await _step('logger', () async {
+    await AppLoggerMananger().init();
+  });
 
   var finished = false;
   String? failure;
@@ -141,17 +165,13 @@ Future<void> _handleBackgroundResponse(NotificationResponse response) async {
       // The logger may not be ready in this isolate.
     }
   }
-  if (finished || isDismissed) {
-    await traceBackground('done');
-    return;
-  }
-  if (actionId == habitReminderDoneActionId) {
+  if (!finished && !isDismissed && actionId == habitReminderDoneActionId) {
     // Logging a value needs the database; there is no honest shortcut.
     await _postBackgroundError(failure ?? 'database unavailable');
-    return;
   }
-  await _step('fallback', () => _fallbackWithoutDatabase(request, actionId!));
-  await traceBackground('fallback finished');
+  await traceBackground(
+    '${finished ? 'done' : 'ended'} +${_tapClock.elapsedMilliseconds}ms',
+  );
 }
 
 /// Shows why a button could not do its job, so it never fails silently. The
@@ -352,11 +372,7 @@ Future<void> _repostWithoutDatabase(HabitNotificationRequest request) async {
     );
     await traceBackground('swipe: reposted $shownId');
   } on Object catch (e) {
-    AppLoggerMananger().notify.warn(
-      'repostWithoutDatabase',
-      ex: ['repost failed', notificationId],
-      error: e,
-    );
+    await traceBackground('repost failed: $e');
   }
 }
 

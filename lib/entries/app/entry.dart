@@ -87,6 +87,7 @@ import '../../theme/color.dart';
 import '../../utils/app_clock.dart';
 import '../../utils/jalali_date.dart';
 import '../../widgets/widgets.dart';
+import '../../widgets/bounded_error_widget.dart';
 import '../app_error/entry.dart';
 import '../common/app_root_view.dart';
 import 'habit_widget.dart';
@@ -173,6 +174,7 @@ class _AppEntryState extends State<_AppEntry> {
   @override
   void initState() {
     super.initState();
+    installBoundedErrorWidget();
     final launchEntry = context.read<AppLaunchEntryViewModel>().launchEntry;
     final initialBranch = switch (launchEntry) {
       AppEntrys.habitToday => AppNavigationBranch.today,
@@ -201,6 +203,10 @@ class _AppEntryState extends State<_AppEntry> {
     HabitNotificationLauncher.instance.attach(
       router: _router,
       access: context.maybeRead<HabitsDisplayAccess>(),
+      // Without the event bus a value typed in a reminder is saved but the
+      // habit list / detail page never hears about it and keeps the old
+      // number on screen.
+      events: context.maybeRead<AppEventBus>(),
     );
   }
 

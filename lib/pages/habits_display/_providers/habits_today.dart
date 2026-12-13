@@ -536,6 +536,7 @@ class HabitsTodayViewModel extends ChangeNotifier
   Future<ChangeRecordStatusResult?> changeRecordValue(
     HabitUUID uuid,
     HabitDailyGoal newValue, {
+    String? reason,
     bool listen = true,
   }) async {
     final data = getHabit(uuid);
@@ -546,6 +547,7 @@ class HabitsTodayViewModel extends ChangeNotifier
       preAction: ChangeMultiRecordStatusAction(
         data: data,
         goal: newValue,
+        reason: reason,
         dateList: [date],
       ),
       postActionBuilder: (results) =>

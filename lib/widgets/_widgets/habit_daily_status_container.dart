@@ -43,6 +43,9 @@ class HabitDailyStatusContainer extends StatelessWidget {
   final bool enabled;
   final bool isAutoComplated;
 
+  /// Unit of the habit's daily goal (e.g. hours, steps); shown under numbers.
+  final String? unit;
+
   const HabitDailyStatusContainer({
     super.key,
     this.width,
@@ -58,6 +61,7 @@ class HabitDailyStatusContainer extends StatelessWidget {
     this.onDoublePressed,
     this.enabled = true,
     this.isAutoComplated = false,
+    this.unit,
   });
 
   double getIconSize() => iconSize ?? kDefaultHabitDailyStatusContainerIconSize;
@@ -89,6 +93,7 @@ class HabitDailyStatusContainer extends StatelessWidget {
             habitDailyRecordForm: habitDailyRecordForm,
             color: color,
             isAutoComplated: isAutoComplated,
+            unit: unit,
           ),
           onPressed: null,
         ),
@@ -103,12 +108,16 @@ class HabitDailyStatusIcon extends StatelessWidget {
   final HabitColor color;
   final bool isAutoComplated;
 
+  /// Unit of the daily goal; when set, numbers are shown with it underneath.
+  final String? unit;
+
   const HabitDailyStatusIcon({
     super.key,
     required this.habitDailyStatus,
     required this.habitDailyRecordForm,
     required this.color,
     this.isAutoComplated = false,
+    this.unit,
   });
 
   @override
@@ -158,28 +167,45 @@ class HabitDailyStatusIcon extends StatelessWidget {
           defaultColor.doneAndZero,
     );
 
-    Widget withDoneAndGoodjobStatus() => Text(
-      NumberFormat.compact(
+    Widget numberCell(Color? textColor) {
+      final numberText = NumberFormat.compact(
         locale: Localizations.localeOf(context).toLanguageTag(),
-      ).format(habitDailyRecordForm.value),
-      style: TextStyle(
-        color:
-            listTileColor?.dailyStatusTheme?.doneAndGoodjob ??
-            globalColor?.doneAndGoodjob ??
-            defaultColor.doneAndGoodjob,
-      ),
+      ).format(habitDailyRecordForm.value);
+      final unitText = unit?.trim() ?? '';
+      if (unitText.isEmpty) {
+        return Text(numberText, style: TextStyle(color: textColor));
+      }
+      // Number with its unit underneath (like Loop); scaled to fit the cell.
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              numberText,
+              maxLines: 1,
+              style: TextStyle(color: textColor, fontSize: 14, height: 1.1),
+            ),
+            Text(
+              unitText,
+              maxLines: 1,
+              style: TextStyle(color: textColor, fontSize: 9, height: 1.1),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget withDoneAndGoodjobStatus() => numberCell(
+      listTileColor?.dailyStatusTheme?.doneAndGoodjob ??
+          globalColor?.doneAndGoodjob ??
+          defaultColor.doneAndGoodjob,
     );
 
-    Widget withDoneAndTryhardStatus() => Text(
-      NumberFormat.compact(
-        locale: Localizations.localeOf(context).toLanguageTag(),
-      ).format(habitDailyRecordForm.value),
-      style: TextStyle(
-        color:
-            listTileColor?.dailyStatusTheme?.doneAndTryhard ??
-            globalColor?.doneAndTryhard ??
-            defaultColor.doneAndTryhard,
-      ),
+    Widget withDoneAndTryhardStatus() => numberCell(
+      listTileColor?.dailyStatusTheme?.doneAndTryhard ??
+          globalColor?.doneAndTryhard ??
+          defaultColor.doneAndTryhard,
     );
 
     switch (habitDailyStatus) {

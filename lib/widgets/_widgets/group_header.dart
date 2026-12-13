@@ -18,19 +18,23 @@ import '../../common/consts.dart';
 import '../../extensions/custom_color_extensions.dart';
 import '../../extensions/group_icon_extensions.dart';
 import '../../l10n/localizations.dart';
+import '../../models/habit_insights.dart';
 import '../../models/habit_summary.dart';
 import '../../theme/color.dart' show CustomColors;
+import '../../utils/jalali_date.dart';
 
 class GroupHeader extends StatelessWidget {
   final GroupHeaderSortCache header;
   final bool isExpanded;
   final VoidCallback onTap;
+  final GroupGoalStats? goalStats;
 
   const GroupHeader({
     super.key,
     required this.header,
     required this.isExpanded,
     required this.onTap,
+    this.goalStats,
   });
 
   @override
@@ -65,6 +69,7 @@ class GroupHeader extends StatelessWidget {
             : header.name,
         count: header.count,
         isExpanded: isExpanded,
+        goalStats: goalStats,
       ),
     );
   }
@@ -78,6 +83,7 @@ class _GroupHeaderRow extends StatelessWidget {
   final String name;
   final int count;
   final bool isExpanded;
+  final GroupGoalStats? goalStats;
 
   const _GroupHeaderRow({
     required this.iconData,
@@ -87,43 +93,90 @@ class _GroupHeaderRow extends StatelessWidget {
     required this.name,
     required this.count,
     required this.isExpanded,
+    this.goalStats,
   });
 
   @override
   Widget build(BuildContext context) {
+    final fa = isPersianLocale(Localizations.maybeLocaleOf(context)?.toLanguageTag());
+    String fmtNum(Object n) => fa ? toPersianDigits(n) : '$n';
+    String fmtVal(double v) => v == v.roundToDouble()
+        ? fmtNum(v.toInt())
+        : fmtNum(v.toStringAsFixed(1));
+
+    final stats = goalStats;
+    final pct = stats?.averagePercent;
+    final barColor = pct == null
+        ? resolvedColor
+        : (pct >= 80
+              ? const Color(0xFF4CAF50)
+              : (pct >= 50
+                    ? const Color(0xFFFFC107)
+                    : const Color(0xFFF44336)));
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 0.0),
-      child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(iconData, color: resolvedColor, size: 20),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
+          Row(
+            children: [
+              Icon(iconData, color: resolvedColor, size: 20),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text.rich(
                   TextSpan(
-                    text: name,
-                    style: textTheme.titleSmall?.copyWith(
-                      color: resolvedColor,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    children: [
+                      TextSpan(
+                        text: name,
+                        style: textTheme.titleSmall?.copyWith(
+                          color: resolvedColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      TextSpan(
+                        text: '  ${fmtNum(count)}',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
-                  TextSpan(
-                    text: '  $count',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              overflow: TextOverflow.ellipsis,
+              if (stats != null && stats.habitCount > 0) ...[
+                Text(
+                  pct == null
+                      ? '—'
+                      : '${fmtNum(pct.round())}% (${fmtVal(stats.totalDone)}/${fmtVal(stats.totalExpected)})',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: pct == null ? colorScheme.onSurfaceVariant : barColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              ExpandIcon(
+                onPressed: null,
+                isExpanded: isExpanded,
+                disabledColor: resolvedColor,
+              ),
+            ],
+          ),
+          if (stats != null && stats.habitCount > 0 && pct != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 32, end: 12, bottom: 4),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: (pct / 100.0).clamp(0.0, 1.0),
+                  minHeight: 4,
+                  color: barColor,
+                  backgroundColor: colorScheme.surfaceContainerHighest,
+                ),
+              ),
             ),
-          ),
-          ExpandIcon(
-            onPressed: null,
-            isExpanded: isExpanded,
-            disabledColor: resolvedColor,
-          ),
         ],
       ),
     );

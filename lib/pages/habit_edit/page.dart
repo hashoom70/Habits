@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 import 'package:mhabit_adaptive_ui/material.dart';
 import 'package:provider/provider.dart';
 import 'package:tuple/tuple.dart';
@@ -24,6 +25,7 @@ import '../../extensions/num_extensions.dart';
 import '../../l10n/localizations.dart';
 import '../../logging/helper.dart';
 import '../../models/habit_color.dart';
+import '../../models/habit_date.dart';
 import '../../models/habit_daily_goal.dart';
 import '../../models/habit_display.dart';
 import '../../models/habit_form.dart';
@@ -33,6 +35,7 @@ import '../../providers/app_ui/app_caches.dart';
 import '../../providers/app_ui/app_developer.dart';
 import '../../providers/app_ui/app_first_day.dart';
 import '../../reminders/notification_channel.dart';
+import '../../utils/jalali_date.dart';
 import '../../widgets/widgets.dart';
 import '../common/debug.dart';
 import '../common/widgets.dart';
@@ -150,6 +153,31 @@ class _PageState extends State<_Page> {
     context.read<HabitFormViewModel>().startDate = HabitStartDate.dateTime(
       result,
     );
+  }
+
+  void _openEndDatePickerDialog(
+    BuildContext context,
+    HabitStartDate startDate,
+    int targetDays,
+    HabitColor color,
+  ) async {
+    final minEnd = startDate.addDays(minHabitTargetDays - 1);
+    final maxEnd = startDate.addDays(maxHabitTargetDays - 1);
+    final currentEnd = startDate.addDays(targetDays - 1);
+    final result = await showHabitDatePickerDialog(
+      context: context,
+      date: currentEnd,
+      color: color,
+      firstDate: minEnd,
+      lastDate: maxEnd,
+    );
+    if (result == null || !context.mounted) return;
+    final picked = HabitDate.dateTime(result);
+    final newTargetDays = (picked.epochDay - startDate.epochDay + 1).clamp(
+      minHabitTargetDays,
+      maxHabitTargetDays,
+    );
+    context.read<HabitFormViewModel>().targetDays = newTargetDays;
   }
 
   void _openTargetDaysPickerDialog(BuildContext context, int targetDays) async {
@@ -359,6 +387,45 @@ class _PageState extends State<_Page> {
       );
     }
 
+    Widget buildEndDateField(BuildContext context) {
+      return Selector<
+        HabitFormViewModel,
+        ({HabitStartDate startDate, int targetDays, HabitColor color})
+      >(
+        selector: (context, vm) => (
+          startDate: vm.startDate,
+          targetDays: vm.targetDays,
+          color: vm.color,
+        ),
+        builder: (context, data, child) {
+          final localeTag = Localizations.localeOf(context).toLanguageTag();
+          final fa = isPersianLocale(localeTag);
+          final useJalali = isJalaliEnabled(localeTag);
+          final endDate = data.startDate.addDays(data.targetDays - 1);
+          final formattedEnd = useJalali
+              ? formatJalaliFullDate(
+                  endDate,
+                  persianDigits: fa,
+                  latinFallback: !fa,
+                )
+              : DateFormat('E, MMM d, y', localeTag).format(endDate);
+          return ListTile(
+            leading: Icon(
+              Icons.event_available_outlined,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+            title: Text(fa ? 'تاریخ پایان عادت: $formattedEnd' : 'End date: $formattedEnd'),
+            onTap: () => _openEndDatePickerDialog(
+              context,
+              data.startDate,
+              data.targetDays,
+              data.color,
+            ),
+          );
+        },
+      );
+    }
+
     Widget buildRemindarField(BuildContext context) {
       return Selector<HabitFormViewModel, HabitReminder?>(
         selector: (context, vm) => vm.reminder,
@@ -422,6 +489,8 @@ class _PageState extends State<_Page> {
                 buildStartDateField(context),
                 kHabitDivider,
                 buildTargetDaysField(context),
+                kHabitDivider,
+                buildEndDateField(context),
                 kHabitDivider,
                 buildRemindarField(context),
                 kHabitDivider,

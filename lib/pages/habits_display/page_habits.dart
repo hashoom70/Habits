@@ -37,6 +37,7 @@ import '../../models/habit_date.dart';
 import '../../models/habit_display.dart';
 import '../../models/habit_form.dart';
 import '../../models/habit_group_display.dart';
+import '../../models/habit_insights.dart';
 import '../../models/habit_repo_actions.dart';
 import '../../models/habit_status.dart';
 import "../../models/habit_summary.dart";
@@ -55,6 +56,7 @@ import '../../routes/app_navigation_branch.dart';
 import '../../routes/navigator_helpers.dart';
 import '../../storage/db/handlers/habit.dart';
 import '../../theme/color.dart';
+import '../../utils/jalali_date.dart';
 import '../../utils/xshare.dart';
 import '../../widgets/helpers.dart';
 import '../../widgets/widgets.dart';
@@ -62,6 +64,8 @@ import '../common/debug.dart';
 import '../common/navigation_scroll_to_top.dart';
 import '../common/widgets.dart';
 import '../habit_detail/page.dart' as habit_detail;
+import '../font_scale/font_scale.dart' show showFontScaleDialog;
+import '../habit_table/page.dart' show HabitTablePage;
 import '_providers/habit_summary.dart';
 import '_providers/habits_grouping.dart';
 import 'helpers.dart';
@@ -444,6 +448,10 @@ class HabitsTabPageState extends State<HabitsTabPage>
     if (data == null) return;
     final crtNum = data.getEffectiveDailyValue(date);
     final record = data.getRecordByDate(date);
+    final initReason = await _vm.loadRecordReason(data, date) ?? '';
+    if (!mounted) return;
+    var skipApplied = false;
+    var savedNote = initReason;
     final result = await showHabitRecordCustomNumberPickerDialog(
       context: context,
       recordForm: HabitDailyRecordForm.getImp(
@@ -456,17 +464,41 @@ class HabitsTabPageState extends State<HabitsTabPage>
       recordDate: date,
       targetExtraValue: data.dailyGoalExtra,
       color: data.color,
+      initialNote: initReason,
+      onSkip: (note) async {
+        skipApplied = true;
+        final res = await _vm.changeRecordReason(parentUUID, date, note);
+        if (mounted && res != null) {
+          _onRecordChangeConfirmed(parentUUID, res, reason: note);
+        }
+      },
+      onNoteSaved: (note) {
+        savedNote = note;
+      },
       onDelete: record != null
           ? () => _vm.deleteRecord(parentUUID, date)
           : null,
     );
 
-    if (result == null || result == record?.value) return;
+    if (skipApplied) return;
+    final noteChanged = savedNote != initReason;
+    if (result == null || (result == record?.value && !noteChanged)) return;
     if (!(mounted && _vm.mounted)) return;
-    _vm.changeRecordValue(parentUUID, date, result).then((record) {
-      if (!mounted || record == null) return;
-      _onRecordChangeConfirmed(parentUUID, record);
-    });
+    _vm
+        .changeRecordValue(
+          parentUUID,
+          date,
+          result,
+          reason: noteChanged ? savedNote : null,
+        )
+        .then((record) {
+          if (!mounted || record == null) return;
+          _onRecordChangeConfirmed(
+            parentUUID,
+            record,
+            reason: noteChanged ? savedNote : null,
+          );
+        });
   }
 
   void _openRecordStatusDialog(
@@ -1298,6 +1330,15 @@ class _HabitDisplayAppBar extends StatelessWidget {
         onInfo: onInfo,
         onOpenSettings: onOpenSettings,
         onSelect: onSelect,
+        onOpenTable: () => HabitTablePage.open(context),
+        onOpenFontSize: () => showFontScaleDialog(context),
+        groupingEnabled: context.select<AppExperimentalFeatureViewModel, bool>(
+          (vm) => vm.habitGrouping,
+        ),
+        onToggleGrouping: () {
+          final vm = context.read<AppExperimentalFeatureViewModel>();
+          vm.setHabitGrouping(!vm.habitGrouping);
+        },
         config: HabitDisplayConfig(
           sortType: sortType,
           sortDirection: sortDirection,
@@ -1538,16 +1579,31 @@ class _GroupHeaderTileState extends State<_GroupHeaderTile> {
             ),
           ),
         ],
-        child: GroupHeader(
-          header: widget.header,
-          isExpanded: isExpanded,
-          onTap: () {
+        child: Builder(
+          builder: (context) {
+            final useJalali = isJalaliEnabled(l10n?.localeName);
+            final goalStats = context.select<HabitSummaryViewModel, GroupGoalStats>(
+              (vm) => calculateGroupGoalStats(
+                habits: vm.getActiveHabitsInGroup(widget.header.groupUUID),
+                today: HabitDate.now(),
+                firstDay: vm.firstday,
+                useJalali: useJalali,
+                period: HabitTargetPeriodType.month,
+              ),
+            );
+            return GroupHeader(
+              header: widget.header,
+              isExpanded: isExpanded,
+              goalStats: goalStats,
+              onTap: () {
             if (_menuController.isOpen) {
               _menuController.close();
               return;
             }
-            context.read<HabitSummaryViewModel>().toggleGroup(
-              widget.header.groupUUID,
+                context.read<HabitSummaryViewModel>().toggleGroup(
+                  widget.header.groupUUID,
+                );
+              },
             );
           },
         ),

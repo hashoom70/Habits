@@ -143,6 +143,20 @@ class AppInfo implements AsyncInitialization {
     }
   }
 
+  /// Reads only the package fields (name, app name, version).
+  ///
+  /// This is all the background isolate of the notification buttons needs
+  /// (the notification channel ids are built from [packageName]). The full
+  /// [init] also reads device info and talks to the system UI, which has no
+  /// activity to answer in that isolate.
+  Future<void> initPackageOnly() async {
+    final packageInfo = await PackageInfo.fromPlatform();
+    _packageInfo = packageInfo;
+    _packageName = packageInfo.packageName;
+    _appName = packageInfo.appName;
+    _appVersion = "${packageInfo.version}: ${packageInfo.buildNumber}";
+  }
+
   bool isAndroidAndAdaptToFullScreen() {
     return Platform.isAndroid && _androidBuildVersion!.sdkInt >= 29;
   }

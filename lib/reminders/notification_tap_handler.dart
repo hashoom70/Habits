@@ -15,11 +15,16 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../pages/app_debugger/page.dart' as app_debugger;
+import 'habit_notification_launcher.dart';
 import 'notification_id_range.dart';
 
 void notificationTap(NotificationResponse notificationResponse) {
   final nid = notificationResponse.id;
   if (nid == appDebuggerNotifyId) {
     app_debugger.onDebuggerNotificationTapped();
+    return;
   }
+  HabitNotificationLauncher.instance.onNotificationResponse(
+    notificationResponse,
+  );
 }

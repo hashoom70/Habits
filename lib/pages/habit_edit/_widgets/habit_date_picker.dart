@@ -23,6 +23,8 @@ import '../../../models/material_localizations.dart';
 import '../../../providers/app_ui/app_first_day.dart';
 import '../../../theme/color.dart';
 import '../../../utils/app_clock.dart';
+import '../../../utils/jalali_date.dart';
+import '../../../widgets/_widgets/jalali_date_picker_dialog.dart';
 import '../../../widgets/widgets.dart';
 
 // TODO(mhabit-adaptive-dialog): Adapt the dedicated date/datetime picker controls; preserve date
@@ -31,20 +33,57 @@ Future<DateTime?> showHabitDatePickerDialog({
   required BuildContext context,
   required DateTime date,
   required HabitColor color,
+  DateTime? firstDate,
+  DateTime? lastDate,
 }) async {
+  final effectiveFirst =
+      firstDate ??
+      DateTime.fromMillisecondsSinceEpoch(minHabitMillisecondsSinceEpoch);
+  final effectiveLast =
+      lastDate ??
+      DateTime.fromMillisecondsSinceEpoch(maxHabitMillisecondsSinceEpoch);
+  final clampedInitial = date.isBefore(effectiveFirst)
+      ? effectiveFirst
+      : (date.isAfter(effectiveLast) ? effectiveLast : date);
+
+  final localeTag = Localizations.maybeLocaleOf(context)?.toLanguageTag();
+  if (isJalaliEnabled(localeTag)) {
+    final firstDay = context.read<AppFirstDayViewModel>().firstDay;
+    return showJalaliDatePickerDialog(
+      context: context,
+      initialDate: clampedInitial,
+      firstDate: effectiveFirst,
+      lastDate: effectiveLast,
+      color: color,
+      firstDay: firstDay,
+    );
+  }
   return showAdaptiveModalDialog<DateTime>(
     context: context,
     styleOverride: AdaptiveStyle.material,
     barrierDismissible: true,
-    builder: (context) => HabitDatePickerDialog(date, color),
+    builder: (context) => HabitDatePickerDialog(
+      clampedInitial,
+      color,
+      firstDate: effectiveFirst,
+      lastDate: effectiveLast,
+    ),
   );
 }
 
 class HabitDatePickerDialog extends StatelessWidget {
   final DateTime date;
   final HabitColor color;
+  final DateTime? firstDate;
+  final DateTime? lastDate;
 
-  const HabitDatePickerDialog(this.date, this.color, {super.key});
+  const HabitDatePickerDialog(
+    this.date,
+    this.color, {
+    super.key,
+    this.firstDate,
+    this.lastDate,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -89,12 +128,16 @@ class HabitDatePickerDialog extends StatelessWidget {
           currentDateTime: now,
           currentDate: now,
           initialDate: date,
-          firstDate: DateTime.fromMillisecondsSinceEpoch(
-            minHabitMillisecondsSinceEpoch,
-          ),
-          lastDate: DateTime.fromMillisecondsSinceEpoch(
-            maxHabitMillisecondsSinceEpoch,
-          ),
+          firstDate:
+              firstDate ??
+              DateTime.fromMillisecondsSinceEpoch(
+                minHabitMillisecondsSinceEpoch,
+              ),
+          lastDate:
+              lastDate ??
+              DateTime.fromMillisecondsSinceEpoch(
+                maxHabitMillisecondsSinceEpoch,
+              ),
           initialEntryMode: DatePickerEntryMode.calendarOnly,
         ),
       ),
