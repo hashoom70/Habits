@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:typed_data' show Int32List;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart' as fln;
@@ -87,9 +88,9 @@ enum NotificationChannelId {
   };
 }
 
-/// Notification buttons for a habit reminder. Plain habits get done / not
-/// done / skip; numeric habits get done / enter value (inline text field) /
-/// not done. They run in the background without opening the app.
+/// Notification buttons for a habit reminder (Android shows three at most):
+/// plain habits get done / not done / snooze; numeric habits get enter value
+/// (opens the record dialog with the note box) / not done / snooze.
 String? _formatGoalBadge(num? defaultGoal) {
   if (defaultGoal == null) return null;
   if (defaultGoal % 1 == 0) return defaultGoal.toInt().toString();
@@ -100,6 +101,7 @@ List<AndroidNotificationAction> habitReminderActions({
   required bool numeric,
   num? defaultGoal,
   String? languageCode,
+  bool snooze = true,
 }) {
   final fa = (languageCode ?? PlatformDispatcher.instance.locale.languageCode)
       .startsWith('fa');
@@ -114,29 +116,15 @@ List<AndroidNotificationAction> habitReminderActions({
     doneLabel,
     cancelNotification: false,
   );
-  final secondAction = numeric
-      ? AndroidNotificationAction(
-          habitReminderValueActionId,
-          fa ? 'وارد کردن' : 'Enter value',
-          cancelNotification: false,
-          // Like Loop: opens the app with a small number dialog instead of
-          // an inline reply box.
-          showsUserInterface: true,
-        )
-      : AndroidNotificationAction(
-          habitReminderSkipActionId,
-          fa ? 'رد کردن' : 'Skip',
-          cancelNotification: false,
-          inputs: [
-            AndroidNotificationActionInput(
-              label: fa ? 'علت رد کردن (اختیاری)' : 'Skip reason (optional)',
-              choices: fa
-                  ? const ['بدون دلیل', 'انجام نشد', 'کمبود وقت', 'خستگی', 'بیماری', 'سفر']
-                  : const ['No reason', 'Not done', 'Busy', 'Tired', 'Sick', 'Travel'],
-            ),
-          ],
-        );
-  final snooze = AndroidNotificationAction(
+  final enter = AndroidNotificationAction(
+    habitReminderValueActionId,
+    fa ? 'وارد کردن' : 'Enter value',
+    cancelNotification: false,
+    // Opens the app's own record dialog (value, note), like tapping the
+    // notification body.
+    showsUserInterface: true,
+  );
+  final snoozeAction = AndroidNotificationAction(
     habitReminderSnoozeActionId,
     fa ? 'تعویق' : 'Snooze',
     cancelNotification: false,
@@ -146,7 +134,12 @@ List<AndroidNotificationAction> habitReminderActions({
     fa ? 'انجام نشد' : 'Not done',
     cancelNotification: false,
   );
-  return [done, secondAction, snooze, notDone];
+  // Android shows at most three buttons, so exactly three are built (a
+  // fourth would be silently hidden). A reply box (action input) is avoided
+  // on purpose: it turns the button into "type something first".
+  return numeric
+      ? [enter, notDone, if (snooze) snoozeAction]
+      : [done, notDone, if (snooze) snoozeAction];
 }
 
 /// Copy of [base] whose Android buttons fit the habit (plain or
@@ -158,6 +151,8 @@ fln.NotificationDetails habitReminderDetailsFor(
   num? defaultGoal,
   bool onlyAlertOnce = false,
   bool silent = false,
+  bool snooze = true,
+  Duration? timeoutAfter,
 }) {
   final android = base.android;
   if (android == null) return base;
@@ -170,12 +165,16 @@ fln.NotificationDetails habitReminderDetailsFor(
       priority: android.priority,
       ongoing: sticky,
       autoCancel: !sticky,
+      // FLAG_NO_CLEAR (32): "Clear all" never removes a sticky reminder.
+      additionalFlags: sticky ? Int32List.fromList(const <int>[32]) : null,
       onlyAlertOnce: onlyAlertOnce,
       silent: silent,
+      timeoutAfter: timeoutAfter?.inMilliseconds,
       dismissIsolate: sticky ? NotificationDismissedIsolate.background : null,
       actions: habitReminderActions(
         numeric: numeric,
         defaultGoal: defaultGoal,
+        snooze: snooze,
       ),
     ),
     iOS: base.iOS,

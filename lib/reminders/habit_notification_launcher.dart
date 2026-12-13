@@ -24,21 +24,27 @@ import '../common/types.dart';
 import '../logging/helper.dart';
 import '../models/_habit_repo_actions/change_record_status_action.dart';
 import '../models/app_event.dart';
+import '../models/habit_daily_record_form.dart';
 import '../models/habit_date.dart';
 import '../models/habit_form.dart';
 import '../models/habit_summary.dart';
 import '../providers/workflow/app_event.dart';
+import '../pages/common/_widgets/habit_record_number_picker.dart';
 import '../providers/workflow/habits_manager.dart';
 import '../routes/app_router.dart';
 import '../routes/helpers/habit_detail_helper.dart';
 import 'notification_channel.dart';
 import 'habit_value_entry_dialog.dart';
+import 'nag_reminders.dart' show isNagFollowUpId;
 import 'notification_data.dart';
 import 'notification_id_range.dart';
+import 'sticky_window.dart';
+import 'sticky_reminder_restorer.dart';
 
 /// Routes taps on habit reminder notifications.
 ///
-/// - Tapping the notification body opens that habit's detail page.
+/// - Tapping the notification body opens the record dialog of today (notes,
+///   value chips, save / skip), the same one the "today" page uses.
 /// - Tapping the "done" action opens the app and logs today's record as done
 ///   (the app is brought to the foreground because the database layer is not
 ///   safely usable from a background isolate).
@@ -142,7 +148,7 @@ final class HabitNotificationLauncher {
       if (uuid == null) return;
       final actionId = request.actionId;
       if (actionId == null) {
-        _openHabitDetail(uuid);
+        await _openRecordDialog(uuid, request);
       } else {
         await _applyAction(uuid, actionId, request);
       }
@@ -181,6 +187,116 @@ final class HabitNotificationLauncher {
         pathParameters: {'habitId': uuid},
         extra: const HabitDetailExtra(),
       ),
+    );
+  }
+
+  Future<BuildContext?> _waitForContext() async {
+    // On a cold start the navigator needs a moment before it can show a dialog.
+    for (var i = 0; i < 30; i++) {
+      final context = _router?.routerDelegate.navigatorKey.currentContext;
+      if (context != null && context.mounted) return context;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return null;
+  }
+
+  /// Tapping the notification body: open the record dialog of today (notes,
+  /// value chips, save / skip), exactly as the "today" page does. Falls back
+  /// to the habit page when the dialog cannot be shown.
+  Future<void> _openRecordDialog(
+    HabitUUID uuid,
+    HabitNotificationRequest request,
+  ) async {
+    final access = _access;
+    if (access == null) {
+      _openHabitDetail(uuid);
+      return;
+    }
+    final collection = await access.loadHabitSummaryCollectionData(
+      habitUUIDs: [uuid],
+    );
+    final habit = collection.getHabitByUUID(uuid);
+    if (habit == null || !habit.isActived) return;
+    final context = await _waitForContext();
+    if (context == null || !context.mounted) {
+      _openHabitDetail(uuid);
+      return;
+    }
+
+    final today = HabitDate.now();
+    final record = habit.getRecordByDate(today);
+    final initReason = await access.loadHabitRecordReason(habit, today) ?? '';
+    if (!context.mounted) return;
+    final notificationId =
+        request.notificationId ?? getHabitReminderId(habit.id);
+    final currentValue =
+        (record != null && record.status == HabitRecordStatus.done)
+        ? record.value
+        : habit.dailyGoal;
+    var skipApplied = false;
+    var savedNote = initReason;
+
+    final result = await showHabitRecordCustomNumberPickerDialog(
+      context: context,
+      recordForm: HabitDailyRecordForm.getImp(
+        type: habit.type,
+        value: currentValue,
+        targetValue: habit.dailyGoal,
+        extraTargetValue: habit.dailyGoalExtra,
+      ),
+      recordStatus: record?.status ?? HabitRecordStatus.unknown,
+      recordDate: today,
+      targetExtraValue: habit.dailyGoalExtra,
+      color: habit.color,
+      initialNote: initReason,
+      onSkip: (note) async {
+        skipApplied = true;
+        await access.changeHabitRecordStatus(
+          preAction: ChangeMultiRecordStatusAction(
+            data: habit,
+            status: HabitRecordStatus.skip,
+            reason: note,
+            dateList: [today],
+          ),
+        );
+        _events?.push(
+          HabitRecordsChangedEvent(
+            uuidList: [uuid],
+            dateList: [today],
+            status: HabitRecordStatus.skip,
+            reason: note,
+          ),
+        );
+      },
+      onNoteSaved: (note) {
+        savedNote = note;
+      },
+    );
+
+    if (!skipApplied) {
+      final noteChanged = savedNote != initReason;
+      // Closed without saving, or nothing changed: leave everything as it is.
+      if (result == null || (result == record?.value && !noteChanged)) return;
+      await access.changeHabitRecordStatus(
+        preAction: ChangeMultiRecordStatusAction(
+          data: habit,
+          goal: result,
+          reason: noteChanged ? savedNote : null,
+          dateList: [today],
+        ),
+      );
+      _events?.push(
+        HabitRecordsChangedEvent(
+          uuidList: [uuid],
+          dateList: [today],
+          status: HabitRecordStatus.done,
+          reason: noteChanged ? savedNote : null,
+        ),
+      );
+    }
+    await clearHabitReminderSuppression(notificationId);
+    await access.refreshHabitReminders(
+      params: HabitReminderRefreshParams.habitUUID(uuid),
     );
   }
 
@@ -242,8 +358,9 @@ final class HabitNotificationLauncher {
     switch (actionId) {
       case habitReminderValueActionId:
         if (request.input == null) {
-          // Loop-style: the "enter" button opens a small number dialog.
-          await _promptForValue(habit, current, request);
+          // The "enter" button opens the app's own record dialog (value and
+          // note box), exactly like tapping the notification body.
+          await _openRecordDialog(uuid, request);
           return;
         }
         if (isHabitNotDoneInput(request.input)) {
@@ -316,20 +433,25 @@ final class HabitNotificationLauncher {
           tz.local,
         ).add(Duration(minutes: snoozeMinutes));
         await markHabitReminderSnoozedUntil(notificationId, snoozeUntil);
-        final plugin = FlutterLocalNotificationsPlugin();
-        await plugin.cancel(id: notificationId);
-        await plugin.zonedSchedule(
+        await FlutterLocalNotificationsPlugin().cancel(id: notificationId);
+        await scheduleHabitReminderAt(
           id: notificationId,
           title: title,
           body: body,
-          scheduledDate: snoozeUntil,
-          notificationDetails: habitReminderDetailsFor(
+          scheduledAt: snoozeUntil,
+          details: habitReminderDetailsFor(
             NotificationChannelData().habitReminder,
             numeric: habit.dailyGoal != 1 || habit.dailyGoalExtra != null,
             sticky: sticky,
             defaultGoal: habit.habitOkValue,
+            timeoutAfter: sticky
+                ? stickyLifetimeFrom(
+                    DateTime.fromMillisecondsSinceEpoch(
+                      snoozeUntil.millisecondsSinceEpoch,
+                    ),
+                  )
+                : null,
           ),
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
           payload: request.payload,
         );
         return;
@@ -399,7 +521,14 @@ final class HabitNotificationLauncher {
 }
 
 final class HabitNotificationRequest {
+  /// Id of the habit's reminder. For a "ask again" follow-up this is the id
+  /// of the habit's normal reminder (taken from the payload), so the
+  /// suppression / snooze bookkeeping stays one record per habit.
   final int? notificationId;
+
+  /// Id of the notification that was actually tapped (differs from
+  /// [notificationId] only for follow-ups).
+  final int? shownNotificationId;
   final HabitUUID? uuid;
   final String? actionId;
   final String? input;
@@ -408,6 +537,7 @@ final class HabitNotificationRequest {
 
   const HabitNotificationRequest({
     required this.notificationId,
+    this.shownNotificationId,
     required this.uuid,
     required this.actionId,
     this.input,
@@ -421,7 +551,8 @@ final class HabitNotificationRequest {
 
   /// Returns null for notifications that are not habit reminders.
   static HabitNotificationRequest? tryParse(NotificationResponse response) {
-    final id = response.id;
+    final shownId = response.id;
+    var id = shownId;
     final payload = response.payload;
     HabitUUID? uuid;
     var isHabitReminder = id != null && isValidHabitReminderId(id);
@@ -434,6 +565,10 @@ final class HabitNotificationRequest {
           }
           final child = json['child'];
           if (child is String && child.isNotEmpty) uuid = child;
+          final baseId = json['id'];
+          if (shownId != null && isNagFollowUpId(shownId) && baseId is int) {
+            id = baseId;
+          }
         }
       } on FormatException {
         // Not a JSON payload; ignore.
@@ -443,6 +578,7 @@ final class HabitNotificationRequest {
     final actionId = response.actionId;
     return HabitNotificationRequest(
       notificationId: id,
+      shownNotificationId: shownId,
       uuid: uuid,
       actionId: (actionId == null || actionId.isEmpty) ? null : actionId,
       input: response.input,

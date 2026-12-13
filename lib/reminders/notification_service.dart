@@ -409,7 +409,13 @@ final class NotificationServiceImpl implements NotificationService {
         notificationDetails: details,
         androidScheduleMode: mode,
         matchDateTimeComponents: repeat,
-        payload: data.toPayload(),
+        payload: payloadWithNumeric(
+          data.toPayload(),
+          details.android?.actions?.any(
+                (a) => a.id == habitReminderValueActionId,
+              ) ??
+              false,
+        ),
       );
 
       // Exact alarms fire on time even in Doze; fall back to inexact when the

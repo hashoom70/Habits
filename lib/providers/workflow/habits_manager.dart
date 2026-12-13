@@ -36,7 +36,10 @@ import '../../reminders/notification_data.dart'
         isHabitReminderSnoozed,
         readStickyNotificationsEnabled;
 import '../../reminders/notification_id_range.dart';
+import '../../reminders/nag_reminders.dart';
 import '../../reminders/notification_service.dart';
+import '../../reminders/sticky_reminder_restorer.dart';
+import '../../reminders/sticky_window.dart';
 import '../../storage/db/handlers/habit.dart';
 import '../../storage/db/handlers/record.dart';
 import '../../storage/db_helper_provider.dart';
@@ -401,12 +404,69 @@ class _HabitReminderRuntime {
         numeric: data.dailyGoal != 1 || data.dailyGoalExtra != null,
         sticky: stickyEnabled,
         defaultGoal: data.habitOkValue,
+        // The reminder stays on the bar until 03:30, then the system drops it.
+        timeoutAfter: stickyEnabled
+            ? stickyLifetimeForReminderTime(
+                data.reminder!.time.hour,
+                data.reminder!.time.minute,
+              )
+            : null,
       ),
       crtDate: nextRemindBase(),
     );
 
     Future<bool> cancelReminder() =>
         _notificationService.cancelHabitReminder(id: reminderId);
+
+    // "Ask again until the number is filled": follow-up reminders of a
+    // numeric habit that was switched to nag mode in the settings. They are
+    // removed and moved to tomorrow once today's value is logged, exactly
+    // like the normal reminder.
+    Future<void> syncNagFollowUps({required bool eligible}) async {
+      try {
+        final nag = await readNagConfig();
+        if (!nag.contains(data.uuid)) return;
+        final reminder = data.reminder;
+        final numeric = data.dailyGoal != 1 || data.dailyGoalExtra != null;
+        if (!eligible || !numeric || reminder == null) {
+          await cancelNagFollowUps(reminderId);
+          return;
+        }
+        final nextBase = reminder.getNextRemindDate(
+          crtDate: nextRemindBase(),
+          lastUntrackDate: data.firstUntrackedDate,
+        );
+        if (nextBase == null) {
+          await cancelNagFollowUps(reminderId);
+          return;
+        }
+        await scheduleNagFollowUps(
+          reminderId: reminderId,
+          uuid: data.uuid,
+          title: data.name,
+          quest: data.reminderQuest,
+          reminder: reminder,
+          nextBase: nextBase,
+          todayPending: !todayLogged && !dismissedToday,
+          intervalMinutes: nag.intervalMinutes,
+          details: habitReminderDetailsFor(
+            channelData.habitReminder,
+            numeric: true,
+            sticky: stickyEnabled,
+            defaultGoal: data.habitOkValue,
+            snooze: false,
+            timeoutAfter: Duration(minutes: nag.intervalMinutes) -
+                const Duration(seconds: 30),
+          ),
+        );
+      } on Object catch (e) {
+        appLog.notify.warn(
+          '$runtimeType.syncNagFollowUps',
+          ex: ['nag follow-ups failed', reminderId],
+          error: e,
+        );
+      }
+    }
 
     try {
       switch (data.status) {
@@ -417,6 +477,7 @@ class _HabitReminderRuntime {
           if (data.reminder == null) {
             await clearHabitReminderSuppression(reminderId);
             await cancelReminder();
+            await syncNagFollowUps(eligible: false);
           } else if (!todayLogged && !dismissedToday && snoozed) {
             // Preserve the user's active snooze schedule.
             return;
@@ -425,10 +486,26 @@ class _HabitReminderRuntime {
               await cancelReminder();
             }
             await registerReminder();
+            await syncNagFollowUps(eligible: true);
+            if (stickyEnabled && !todayLogged && !dismissedToday) {
+              // Sticky reminders come back: if today's reminder is already
+              // due and nothing is on screen, show it again.
+              await restoreStickyHabitReminder(
+                notificationId: reminderId,
+                habitUuid: data.uuid,
+                name: data.name,
+                quest: data.reminderQuest,
+                reminder: data.reminder!,
+                baseDetails: channelData.habitReminder,
+                numeric: data.dailyGoal != 1 || data.dailyGoalExtra != null,
+                defaultGoal: data.habitOkValue,
+              );
+            }
           }
         case HabitStatus.archived || HabitStatus.deleted || HabitStatus.unknown:
           await clearHabitReminderSuppression(reminderId);
           await cancelReminder();
+          await syncNagFollowUps(eligible: false);
       }
     } on Exception catch (e) {
       appLog.notify.error(

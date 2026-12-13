@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mhabit_adaptive_ui/mhabit_adaptive_ui.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../common/consts.dart';
 import '../../common/distribution.dart';
@@ -29,8 +31,13 @@ import '../../common/enums.dart';
 import '../../common/exceptions.dart';
 import '../../common/flavor.dart';
 import '../../common/utils.dart';
+import '_widgets/app_setting_nag_tile.dart';
+import '_widgets/app_setting_snooze_interval_tile.dart';
+import '_widgets/app_setting_sticky_help_tile.dart';
+import '_widgets/app_setting_stats_zoom_tile.dart';
 import '../../extensions/adaptive_navigation_context_extensions.dart';
 import '../../extensions/adaptive_style_extensions.dart';
+import '../../extensions/context_extensions.dart';
 import '../../l10n/localizations.dart';
 import '../../logging/helper.dart';
 import '../../logging/logger_stack.dart';
@@ -60,6 +67,11 @@ import '../../providers/workflow/habits_manager.dart';
 import '../../providers/workflow/thirdparty_file_importer.dart';
 import '../../routes/navigator_helpers.dart';
 import '../../storage/db_helper_provider.dart';
+import '../../reminders/notification_data.dart' show kStickyNotificationsPrefKey;
+import '../../reminders/notification_channel.dart' show NotificationChannelData;
+import '../../reminders/sticky_notification_access.dart';
+import '../../reminders/sticky_reminder_restorer.dart';
+import '../../storage/profile/handlers.dart';
 import '../../storage/profile_provider.dart';
 import '../../utils/app_path_provider.dart';
 import '../../utils/xshare.dart';
@@ -848,6 +860,44 @@ class _PageState extends State<_Page> with XShare {
       ],
     );
 
+    Widget buildNotificationSettingsSubGroup(BuildContext context) =>
+        AdaptiveListSection(
+          key: const ValueKey('settings-notifications'),
+          header: L10nBuilder(
+            builder: (context, l10n) => Text(
+              Localizations.maybeLocaleOf(
+                        context,
+                      )?.languageCode.startsWith('fa') ??
+                      false
+                  ? 'اعلان‌ها'
+                  : 'Notifications',
+            ),
+          ),
+          children: [
+            const _StickyNotificationsSwitchTile(),
+            const AppSettingSnoozeIntervalTile(),
+            if (Platform.isAndroid) ...const [
+              AppSettingNagHabitsTile(),
+              AppSettingNagIntervalTile(),
+              AppSettingCustomizeNotificationsTile(),
+              AppSettingStickyHelpTile(),
+            ],
+          ],
+        );
+
+    Widget buildStatsZoomSubGroup(BuildContext context) => AdaptiveListSection(
+      key: const ValueKey('settings-stats-zoom'),
+      header: L10nBuilder(
+        builder: (context, l10n) => Text(
+          Localizations.maybeLocaleOf(context)?.languageCode.startsWith('fa') ??
+                  false
+              ? 'زوم آمار'
+              : 'Statistics zoom',
+        ),
+      ),
+      children: const [AppSettingStatsZoomTile()],
+    );
+
     Widget buildBackupAndRestoreSubGroup(BuildContext context) =>
         AdaptiveListSection(
           key: const ValueKey('settings-backup-restore'),
@@ -1074,6 +1124,8 @@ class _PageState extends State<_Page> with XShare {
                   buildLanguageSubGroup(context),
                   buildOperationSubGroup(context),
                   buildReminderSubGroup(context),
+                  buildNotificationSettingsSubGroup(context),
+                  buildStatsZoomSubGroup(context),
                   buildBackupAndRestoreSubGroup(context),
                   buildOthersSubGroup(context),
                   const AppSettingSupportSection(),
@@ -1121,4 +1173,212 @@ class _AppSettingSyncSubGroup extends StatelessWidget {
       ],
     ),
   );
+}
+
+
+class _StickyNotificationsSwitchTile extends StatefulWidget {
+  const _StickyNotificationsSwitchTile();
+
+  @override
+  State<_StickyNotificationsSwitchTile> createState() =>
+      _StickyNotificationsSwitchTileState();
+}
+
+class _StickyNotificationsSwitchTileState
+    extends State<_StickyNotificationsSwitchTile> {
+  bool _enabled = false;
+  ProfileViewModel? _profile;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextProfile = context.maybeRead<ProfileViewModel>();
+    if (!identical(nextProfile, _profile)) {
+      _profile?.removeListener(_onProfileChanged);
+      _profile = nextProfile;
+      _profile?.addListener(_onProfileChanged);
+    }
+    _syncFromStorage();
+  }
+
+  @override
+  void dispose() {
+    _profile?.removeListener(_onProfileChanged);
+    super.dispose();
+  }
+
+  void _onProfileChanged() {
+    _syncFromStorage();
+  }
+
+  void _syncFromStorage() {
+    final handler = _profile?.getHandler<StickyNotificationsProfileHandler>();
+    if (handler != null) {
+      final val = handler.get() ?? false;
+      if (val != _enabled) {
+        if (mounted) {
+          setState(() => _enabled = val);
+        } else {
+          _enabled = val;
+        }
+      }
+      return;
+    }
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((prefs) {
+            final val = prefs.getBool(kStickyNotificationsPrefKey) ?? false;
+            if (mounted && val != _enabled) {
+              setState(() => _enabled = val);
+            }
+          })
+          .catchError((_) {}),
+    );
+  }
+
+  Future<void> _onChanged(bool value) async {
+    // Everything that needs the context is read before the first await.
+    final habitsAccess = context.maybeRead<HabitsDisplayAccess>();
+    final formAccess = context.maybeRead<HabitFormAccess>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final fa = (Localizations.maybeLocaleOf(context)?.languageCode ?? 'fa')
+        .startsWith('fa');
+    setState(() => _enabled = value);
+    final handler = _profile?.getHandler<StickyNotificationsProfileHandler>();
+    if (handler != null) {
+      await handler.set(value);
+    } else {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(kStickyNotificationsPrefKey, value);
+      } on Object {
+        // Ignore storage errors in tests.
+      }
+    }
+    // The notification permission comes first, so the reminders that are
+    // posted right after turning the option on are not dropped by the phone.
+    final android = value && Platform.isAndroid;
+    final allowed = android
+        ? await _askNotificationPermission(messenger, formAccess, fa)
+        : true;
+    if (habitsAccess != null) {
+      unawaited(_applyToReminders(habitsAccess, value));
+    }
+    if (android && allowed) await _finishDeviceSetup(messenger, fa);
+  }
+
+  /// Asks for the notification permission (Android 13+) with the system's own
+  /// dialog, right here, so no settings page has to be visited. Returns
+  /// `false` (and says so) when notifications stay blocked.
+  Future<bool> _askNotificationPermission(
+    ScaffoldMessengerState? messenger,
+    HabitFormAccess? formAccess,
+    bool fa,
+  ) async {
+    try {
+      await formAccess?.requestReminderPermission();
+      final status = await readStickyEnvironmentStatus();
+      if (status == null || status.notificationsEnabled) return true;
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 10),
+            content: Text(
+              fa
+                  ? 'اجازهٔ نمایش اعلان داده نشده؛ بدون آن هیچ اعلانی '
+                        '(چسبناک یا عادی) دیده نمی‌شود.'
+                  : 'Notifications are not allowed, so no reminder '
+                        '(sticky or not) can be shown.',
+            ),
+            action: SnackBarAction(
+              label: fa ? 'تنظیمات' : 'Settings',
+              onPressed: openAppNotificationSettings,
+            ),
+          ),
+        );
+      return false;
+    } on Object {
+      return true;
+    }
+  }
+
+  /// Tells what the phone does with swiped reminders and, when the app is
+  /// still subject to battery restriction, shows the system's one-tap dialog
+  /// that lifts it. Exact alarms need no step: the manifest already holds
+  /// USE_EXACT_ALARM (and reminders still fire, only less exactly, without).
+  Future<void> _finishDeviceSetup(
+    ScaffoldMessengerState? messenger,
+    bool fa,
+  ) async {
+    try {
+      final status = await readStickyEnvironmentStatus();
+      final swipeable = status?.systemAllowsSwipe ?? false;
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 7),
+            content: Text(
+              swipeable
+                  ? (fa
+                        ? 'اعلان چسبناک فعال شد. اندروید ۱۴ به بالا کشیدن '
+                              'اعلان را به‌طور کامل ممنوع نمی‌کند؛ برنامه '
+                              'اعلان را بلافاصله دوباره نشان می‌دهد.'
+                        : 'Sticky reminders are on. Android 14+ cannot '
+                              'fully block swiping; the app posts the '
+                              'reminder again right away.')
+                  : (fa ? 'اعلان چسبناک فعال شد.' : 'Sticky reminders are on.'),
+            ),
+          ),
+        );
+      if (status != null && !status.ignoringBatteryOptimizations) {
+        await requestIgnoreBatteryOptimizations();
+      }
+    } on Object {
+      // Best effort: the switch itself is already saved and applied.
+    }
+  }
+
+  /// Like Loop's `reshowAll()` after the preference changed: register every
+  /// reminder again with the new behaviour, then post the reminders that are
+  /// on screen right now once more, so the option takes effect immediately
+  /// (stuck when turned on, swipeable again when turned off).
+  Future<void> _applyToReminders(HabitsDisplayAccess access, bool sticky) async {
+    try {
+      await access.refreshHabitReminders(
+        params: const HabitReminderRefreshParams.startup(),
+      );
+      if (!Platform.isAndroid) return;
+      final collection = await access.loadHabitSummaryCollectionData();
+      await reshowActiveHabitReminders(
+        habits: collection.values,
+        baseDetails: NotificationChannelData().habitReminder,
+        sticky: sticky,
+      );
+    } on Object {
+      // Best effort: the next reminder uses the new setting anyway.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final localeCode = Localizations.maybeLocaleOf(context)?.languageCode ?? 'fa';
+    final fa = localeCode.startsWith('fa');
+    return AdaptiveSwitchListTile(
+      key: const ValueKey('settings-sticky-notifications'),
+      title: Text(
+        fa
+            ? 'چسبناک کردن اعلان‌ها'
+            : 'Make notifications sticky',
+      ),
+      subtitle: Text(
+        fa
+            ? 'از رد کردن اعلان با کشیدن جلوگیری می‌کند.'
+            : 'Prevents notifications from being swiped away.',
+      ),
+      value: _enabled,
+      onChanged: _onChanged,
+    );
+  }
 }

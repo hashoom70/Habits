@@ -252,3 +252,33 @@ bool isHabitNotDoneInput(String? raw) {
   final normalized = raw.trim().toLowerCase();
   return normalized == 'not done' || normalized == 'انجام نشد';
 }
+
+/// Payload key that tells the background handler whether the habit takes a
+/// number (its buttons differ), so a re-posted reminder keeps the right ones
+/// without opening the database.
+const String kPayloadNumericKey = 'numeric';
+
+/// Returns [payload] with the "quantity habit" flag added.
+String payloadWithNumeric(String payload, bool numeric) {
+  try {
+    final json = jsonDecode(payload);
+    if (json is Map<String, dynamic>) {
+      json[kPayloadNumericKey] = numeric;
+      return jsonEncode(json);
+    }
+  } on FormatException {
+    // Keep the payload as it is.
+  }
+  return payload;
+}
+
+/// Whether [payload] was written for a quantity habit.
+bool payloadIsNumeric(String? payload) {
+  if (payload == null || payload.isEmpty) return false;
+  try {
+    final json = jsonDecode(payload);
+    return json is Map<String, dynamic> && json[kPayloadNumericKey] == true;
+  } on FormatException {
+    return false;
+  }
+}
