@@ -14,19 +14,19 @@ permissions:
 jobs:
   backup:
     if: inputs.action == 'backup' || inputs.action == 'compress'
-    uses: hashoom70/android-build-tools/.github/workflows/backup.yml@1230562a92faf33cff5fcd73856913aadfe55889
+    uses: hashoom70/android-build-tools/.github/workflows/backup.yml@2ffdd6795222bf1236cd29b1d7aa3ce9803f0dbb
     with:
       path: ${{ inputs.action == 'compress' && (inputs.path || '.') || '' }}
       format: ${{ inputs.format }}
   extract:
     if: inputs.action == 'extract'
-    uses: hashoom70/android-build-tools/.github/workflows/extract.yml@1230562a92faf33cff5fcd73856913aadfe55889
+    uses: hashoom70/android-build-tools/.github/workflows/extract.yml@2ffdd6795222bf1236cd29b1d7aa3ce9803f0dbb
     with:
       archive: ${{ inputs.path }}
   extract-and-commit:
     if: inputs.action == 'extract-and-commit'
     permissions:
       contents: write
-    uses: hashoom70/android-build-tools/.github/workflows/extract-commit.yml@1230562a92faf33cff5fcd73856913aadfe55889
+    uses: hashoom70/android-build-tools/.github/workflows/extract-commit.yml@2ffdd6795222bf1236cd29b1d7aa3ce9803f0dbb
     with:
       archive: ${{ inputs.path }}
