@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   android:
-    uses: hashoom70/android-build-tools/.github/workflows/android.yml@5aca6993f99ddc0cd799d0f298d53f3a31995cb7
+    uses: hashoom70/android-build-tools/.github/workflows/android.yml@33f8c4f9a8ed54e040bf77095c1f68418fe7e53e
     with:
       build-type: ${{ inputs.build-type || 'release' }}
       outputs: ${{ inputs.outputs || 'apk' }}
